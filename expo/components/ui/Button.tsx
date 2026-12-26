@@ -7,6 +7,7 @@ import { Text } from "./Text";
 interface ButtonProps extends PressableProps {
   // Use tinted for secondary actions, not outline.
   variant?: "default" | "tinted" | "ghost";
+  textClassName?: string;
   children: string;
 }
 
@@ -20,15 +21,15 @@ const variantStyles = {
 };
 
 const textVariantStyles = {
-  default: "font-semibold text-primary-foreground",
-  tinted: "font-semibold text-primary",
+  default: "font-heading text-primary-foreground",
+  tinted: "font-heading text-primary",
   ghost: "text-primary",
 };
 
-export function Button({ variant = "default", children, className, ...props }: ButtonProps) {
+export function Button({ variant = "default", children, className, textClassName, ...props }: ButtonProps) {
   return (
     <Pressable accessibilityRole="button" className={cn(baseStyles, variantStyles[variant], className)} {...props}>
-      <Text className={textVariantStyles[variant]}>{children}</Text>
+      <Text className={cn("text-center", textVariantStyles[variant], textClassName)}>{children}</Text>
     </Pressable>
   );
 }

@@ -24,9 +24,16 @@ export default {
         destructive: { DEFAULT: semantic("destructive"), foreground: semantic("destructive-foreground") },
         border: semantic("border"),
         input: semantic("input"),
+        glass: semantic("glass"),
       },
       // Spacing steps (Space and rhythm): gap-item, px-margin, mt-group, pt-pause, …; mirrored as `space` in lib/theme.ts.
       spacing: { inline: "4px", stack: "8px", item: "12px", inset: "16px", margin: "20px", group: "32px", pause: "48px", hero: "96px" },
+      // One family per weight: Android ignores `fontWeight` on a loaded font. Mirrored as `fonts` in lib/theme.ts.
+      fontFamily: {
+        sans: ["IBMPlexSansArabic_500Medium"],
+        heading: ["IBMPlexSansArabic_700Bold"],
+        display: ["Handjet_600SemiBold"],
+      },
       borderWidth: { hairline: hairlineWidth() },
       height: { hairline: hairlineWidth() },
       borderRadius: {

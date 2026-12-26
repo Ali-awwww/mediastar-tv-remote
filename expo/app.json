@@ -1,17 +1,28 @@
 {
   "expo": {
-    "name": "MediaStar TV Remote",
+    "name": "MediaStar",
     "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
     "scheme": "pc8fc6d1ee3b6409d90629a30771c96a2",
-    "platforms": ["ios", "android", "web"],
+    "platforms": [
+      "ios",
+      "android",
+      "web"
+    ],
     "ios": {
       "supportsTablet": false,
       "requireFullScreen": true,
-      "bundleIdentifier": "app.mediastartvremote.mc6mnm"
+      "bundleIdentifier": "app.mediastartvremote.mc6mnm",
+      "infoPlist": {
+        "CFBundleDevelopmentRegion": "ar",
+        "NSLocalNetworkUsageDescription": "للعثور على شاشتك في شبكة البيت والتحكم بها.",
+        "NSBonjourServices": [
+          "_androidtvremote2._tcp"
+        ]
+      }
     },
     "web": {
       "bundler": "metro",
@@ -24,10 +35,27 @@
       "expo-status-bar",
       "expo-web-browser",
       "expo-image",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-localization",
+        {
+          "supportsRTL": true,
+          "forcesRTL": true
+        }
+      ]
     ],
     "android": {
-      "package": "app.mediastartvremote.mc6mnm"
+      "package": "app.mediastartvremote.mc6mnm",
+      "permissions": [
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+      ]
     }
   }
 }

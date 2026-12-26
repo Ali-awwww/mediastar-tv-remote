@@ -1,7 +1,11 @@
 // Gesture handler must load before navigation modules (Expo Router requirement).
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "../global.css";
+import { Handjet_600SemiBold } from "@expo-google-fonts/handjet/600SemiBold";
+import { IBMPlexSansArabic_500Medium } from "@expo-google-fonts/ibm-plex-sans-arabic/500Medium";
+import { IBMPlexSansArabic_700Bold } from "@expo-google-fonts/ibm-plex-sans-arabic/700Bold";
 import Constants from "expo-constants";
+import { useFonts } from "expo-font";
 import { Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { colorScheme } from "nativewind";
@@ -17,13 +21,17 @@ import { platformStackOptions } from "../components/native/stackOptions";
 import { OSBridge } from "../components/os/OSBridge";
 import { ExpandHost } from "../components/ui/ExpandCard";
 import { ReduceMotionSync, useEntranceReady } from "../lib/motion";
-import { navigationThemes, useAppColorScheme } from "../lib/theme";
+import { applyRightToLeft } from "../lib/rtl";
+import { fonts, navigationThemes, useAppColorScheme } from "../lib/theme";
+import { useTvConnection } from "../lib/tv/remote";
 import { ToastHost } from "../components/ui/Toast";
 
 // Only Quick view has a document; the phone's type check has no DOM types.
 declare const document: {
   documentElement: { classList: { toggle(token: string, force?: boolean): void } };
 };
+
+applyRightToLeft();
 
 const userInterfaceStyle = Constants.expoConfig?.userInterfaceStyle ?? "light";
 
@@ -57,6 +65,12 @@ export const unstable_settings = {
 export default function RootLayout() {
   const scheme = useAppColorScheme();
   const entranceReady = useEntranceReady();
+  const [fontsReady, fontsFailed] = useFonts({
+    Handjet_600SemiBold,
+    IBMPlexSansArabic_500Medium,
+    IBMPlexSansArabic_700Bold,
+  });
+  useTvConnection();
 
   useLayoutEffect(() => {
     // Native applies app.json's userInterfaceStyle itself; on web nothing reads it, so seed NativeWind's store.
@@ -70,8 +84,8 @@ export default function RootLayout() {
     document.documentElement.classList.toggle("dark", scheme === "dark");
   }, [scheme]);
 
-  // A few milliseconds on Android and web, while storage answers which screens have had their entrance.
-  if (!entranceReady) return null;
+  // A few milliseconds, while the fonts load and storage answers which screens have had their entrance.
+  if (!entranceReady || !(fontsReady || fontsFailed)) return null;
 
   return (
     // Native gesture components need this root, and Expo Router does not provide it.
@@ -84,14 +98,21 @@ export default function RootLayout() {
                 <LovablePreviewTextSelection />
                 <ReduceMotionSync />
                 <OSBridge />
-                <StatusBar style="auto" />
+                <StatusBar style="light" />
                 <ExpandHost>
                   <Stack
                     screenOptions={{
                       headerShown: false,
+                      headerTitleStyle: { fontFamily: fonts.heading },
+                      headerBackButtonDisplayMode: "minimal",
+                      headerShadowVisible: false,
                       ...platformStackOptions,
                     }}
-                  />
+                  >
+                    <Stack.Screen name="settings" options={{ headerShown: true, title: "الشاشة" }} />
+                    <Stack.Screen name="pair" options={{ headerShown: true, title: "ربط الشاشة" }} />
+                    <Stack.Screen name="type" options={{ headerShown: true, title: "الكتابة على الشاشة" }} />
+                  </Stack>
                 </ExpandHost>
                 <ToastHost />
               </ThemeProvider>
