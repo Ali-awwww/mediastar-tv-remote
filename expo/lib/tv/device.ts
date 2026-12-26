@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo";
 import type * as CryptoModule from "expo-crypto";
+import type * as NetworkModule from "expo-network";
 import type * as SecureStoreModule from "expo-secure-store";
 import { Platform, TurboModuleRegistry } from "react-native";
 import type TcpModule from "react-native-tcp-socket";
@@ -13,7 +14,8 @@ import {
   keyPemForAndroid,
   keyPemForApple,
 } from "./identity";
-import { type Connect, type Failure, TvError } from "./session";
+import { type FoundTv, mergeFound, neighbours, sweep } from "./nearby";
+import { type Connect, type Failure, REMOTE_PORT, TvError } from "./session";
 
 // A build made before these packages were added has no native side for them, and a plain import would close the app.
 const Tcp: typeof TcpModule | null = TurboModuleRegistry?.get("TcpSockets") ? require("react-native-tcp-socket") : null;
@@ -24,6 +26,7 @@ const SecureStore: typeof SecureStoreModule | null = requireOptionalNativeModule
   ? require("expo-secure-store")
   : null;
 const Crypto: typeof CryptoModule | null = requireOptionalNativeModule("ExpoCrypto") ? require("expo-crypto") : null;
+const Network: typeof NetworkModule | null = requireOptionalNativeModule("ExpoNetwork") ? require("expo-network") : null;
 
 export const canConnect = Boolean(Tcp && SecureStore && Crypto);
 
@@ -31,6 +34,11 @@ export const canConnect = Boolean(Tcp && SecureStore && Crypto);
 export const phoneName = Platform.OS === "android" ? Platform.constants.Model : "iPhone";
 
 const CONNECT_LIMIT = 8000;
+/** iPhone counts this limit in whole seconds. */
+const PROBE_LIMIT = 1000;
+/** TVs usually announce themselves within a second or two; after this the addresses are asked one by one. */
+const ANNOUNCE_LIMIT = 4000;
+const SWEEP_PAUSE = 6000;
 const KEY = "tv-identity-key";
 const CERTIFICATE = "tv-identity-certificate";
 
@@ -75,6 +83,8 @@ export const connect: Connect = (target, events) =>
       certAlias: COMMON_NAME,
       keyAlias: `${COMMON_NAME}-key`,
       rejectUnauthorized: false,
+      // Android opens at most two connections at a time: without a limit, a TV that is off would hold up the next ones.
+      connectTimeout: CONNECT_LIMIT,
     };
     const socket = Tcp.connectTLS(options);
     const fail = (reason: Failure) => {
@@ -110,25 +120,84 @@ export const connect: Connect = (target, events) =>
     socket.on("close", () => (waiting ? fail("rejected") : events.onClose()));
   });
 
-export type FoundTv = { name: string; host: string };
+/** Whether the remote control port is open at this address. */
+const answersSocket = (host: string) =>
+  new Promise<boolean>((resolve) => {
+    if (!Tcp) return resolve(false);
+    const finish = (open: boolean) => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(open);
+    };
+    const timer = setTimeout(() => finish(false), PROBE_LIMIT * 3);
+    const socket = Tcp.createConnection({ host, port: REMOTE_PORT, connectTimeout: PROBE_LIMIT }, () => finish(true));
+    socket.on("error", () => finish(false));
+  });
 
-/** Reports the TVs announcing themselves on the home network until the returned function is called. */
-export function discover(onChange: (tvs: FoundTv[]) => void): () => void {
-  if (!Zeroconf) return () => {};
-  const zeroconf = new Zeroconf();
-  const report = () =>
-    onChange(
-      Object.values(zeroconf.getServices())
+/**
+ * A web request goes out beside dozens of others where Android's sockets wait in line. It never succeeds, since the TV
+ * is no website, but it fails for another reason than at an address where nothing listens.
+ */
+const answersRequest = (host: string) =>
+  new Promise<boolean>((resolve) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", `https://${host}:${REMOTE_PORT}/`);
+    request.timeout = PROBE_LIMIT;
+    request.onload = () => resolve(true);
+    request.ontimeout = () => resolve(false);
+    request.onerror = () => resolve(!/failed to connect|timeout|timed out|unreach|refused/i.test(request.responseText));
+    request.send();
+  });
+
+const answers = async (host: string) =>
+  Platform.OS === "android" ? (await answersRequest(host)) && answersSocket(host) : answersSocket(host);
+
+/**
+ * Reports the TVs on the home network until the returned function is called: those that announce themselves, and when
+ * none does (or not the wanted one), those that answer at an address of this network.
+ */
+export function discover(onChange: (tvs: FoundTv[]) => void, wanted?: string): () => void {
+  let stopped = false;
+  let announced: FoundTv[] = [];
+  let swept: string[] = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const report = () => {
+    if (!stopped) onChange(mergeFound(announced, swept));
+  };
+
+  const zeroconf = Zeroconf ? new Zeroconf() : null;
+  if (zeroconf) {
+    const read = () => {
+      announced = Object.values(zeroconf.getServices())
         .filter((service) => service.ipv4?.length)
-        .map((service) => ({ name: service.name, host: service.ipv4[0] })),
-    );
-  zeroconf.on("resolved", report);
-  zeroconf.on("remove", report);
-  // Without a listener an error would be thrown; the screen already says how to go on when nothing is found.
-  zeroconf.on("error", () => {});
-  zeroconf.scan({ type: "androidtvremote2", protocol: "tcp" });
+        .map((service) => ({ service: service.name, host: service.ipv4[0] }));
+      report();
+    };
+    zeroconf.on("resolved", read);
+    zeroconf.on("remove", read);
+    // Without a listener an error would be thrown; the sweep and the typed address go on without announcements.
+    zeroconf.on("error", () => {});
+    zeroconf.scan({ type: "androidtvremote2", protocol: "tcp" });
+  }
+
+  const search = async () => {
+    const seen = wanted ? announced.some((tv) => tv.service === wanted) : announced.length > 0;
+    if (!seen && Network && canConnect) {
+      const own = await Network.getIpAddressAsync().catch(() => "");
+      const open = await sweep(neighbours(own), answers, () => stopped);
+      if (stopped) return;
+      swept = open;
+      if (open.length) return report();
+    }
+    // Asked again: the TV may still be starting, or iPhone may be waiting for the local network permission.
+    if (!stopped) timer = setTimeout(search, SWEEP_PAUSE);
+  };
+  timer = setTimeout(search, ANNOUNCE_LIMIT);
+
   return () => {
-    zeroconf.stop();
-    zeroconf.removeDeviceListeners();
+    stopped = true;
+    clearTimeout(timer);
+    zeroconf?.stop();
+    zeroconf?.removeDeviceListeners();
   };
 }

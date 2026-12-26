@@ -5,6 +5,7 @@ import tls from "node:tls";
 import { createController, type Deps, type Tv } from "./controller";
 import { certificatePem, createIdentity, keyPemForAndroid, modulusOf } from "./identity";
 import { cleanCode, parseAddress } from "./input";
+import { autoChoice, mergeFound, neighbours, sweep } from "./nearby";
 import { type Connect, PAIRING_PORT, secretFor, TvError } from "./session";
 import { block, concat, createReader, decode, type Fields, frame, getInt, getMessage, getText, int, text } from "./wire";
 
@@ -122,7 +123,7 @@ function controllerFor(tv: { connect: Connect }, saved: Tv | null, extra: Partia
     identity: async () => phone,
     load: async () => store.tv,
     save: async (next) => void (store.tv = next),
-    locate: async () => null,
+    locate: async () => [],
     phoneName: "هاتف",
     retryDelays: [5],
     ...extra,
@@ -192,7 +193,7 @@ test("comes back by itself after a drop, also at a new address", async () => {
   const { controller, store, until } = controllerFor(
     tv,
     { name: "tv", host: "old", service: "MS", modulus: modulusOf(tvIdentity) },
-    { locate: async (service) => (service === "MS" ? "tv" : null) },
+    { locate: async (service) => (service === "MS" ? [{ host: "tv", service }] : []) },
   );
   controller.setActive(true);
   await controller.load();
@@ -240,4 +241,104 @@ test("accepts addresses and codes typed on an Arabic keyboard", () => {
   expect(parseAddress(" 192.168.1.5 ")).toBe("192.168.1.5");
   expect(parseAddress("192.168.1.500")).toBeNull();
   expect(cleanCode("٤f 2a-9b")).toBe("4F2A9B");
+});
+
+test("asks for the code by itself only for a single TV, and never again after a cancel or a removal", async () => {
+  const tv = await startTv();
+  const { controller } = controllerFor(tv, null);
+  await controller.load();
+  const one = [{ host: "tv", service: "MS" }];
+  expect(autoChoice(controller.get().auto, [])).toBeNull();
+  expect(autoChoice(controller.get().auto, [...one, { host: "other" }])).toBeNull();
+  expect(autoChoice(controller.get().auto, one)).toEqual(one[0]);
+
+  (await controller.pair({ host: "tv" })).cancel();
+  expect(autoChoice(controller.get().auto, one)).toBeNull();
+  tv.stop();
+
+  const removed = controllerFor(tv, { name: "tv", host: "tv" }).controller;
+  await removed.load();
+  await removed.forget();
+  expect(autoChoice(removed.get().auto, one)).toBeNull();
+});
+
+test("finds a TV whose address was typed by hand after it moved, passing by another TV", async () => {
+  const tv = await startTv();
+  const other = await startTv(stranger);
+  tv.trust(modulusOf(phone));
+  other.trust(modulusOf(phone));
+  let looks = 0;
+  const { controller, store, until } = controllerFor(
+    {
+      connect: (target, events) =>
+        target.host === "other" ? other.connect({ ...target, host: "tv" }, events) : tv.connect(target, events),
+    },
+    { name: "tv", host: "old", modulus: modulusOf(tvIdentity) },
+    // The TV is still off at the first look.
+    { locate: async () => (++looks < 2 ? [{ host: "other" }] : [{ host: "other" }, { host: "tv", service: "MS" }]) },
+  );
+  controller.setActive(true);
+  await controller.load();
+  await until("connected");
+  expect(looks).toBe(2);
+  expect(store.tv).toMatchObject({ host: "tv", service: "MS", modulus: modulusOf(tvIdentity) });
+  expect(other.received).toEqual([]);
+  controller.setActive(false);
+  tv.stop();
+  other.stop();
+});
+
+test("follows the TV when another device took its address", async () => {
+  const tv = await startTv();
+  const other = await startTv(stranger);
+  tv.trust(modulusOf(phone));
+  other.trust(modulusOf(phone));
+  const { controller, store, until } = controllerFor(
+    { connect: (target, events) => (target.host === "old" ? other : tv).connect({ ...target, host: "tv" }, events) },
+    { name: "tv", host: "old", modulus: modulusOf(tvIdentity) },
+    { locate: async () => [{ host: "new" }] },
+  );
+  controller.setActive(true);
+  await controller.load();
+  await until("connected");
+  expect(store.tv?.host).toBe("new");
+  expect(other.received).toEqual([]);
+  controller.setActive(false);
+  tv.stop();
+  other.stop();
+});
+
+test("does not trust an unnamed device before the TV's key is known", async () => {
+  const other = await startTv(stranger);
+  other.trust(modulusOf(phone));
+  let looks = 0;
+  const { controller, store } = controllerFor(
+    other,
+    { name: "tv", host: "old", service: "MS" },
+    { locate: async () => (looks++, [{ host: "tv" }]) },
+  );
+  controller.setActive(true);
+  await controller.load();
+  while (looks < 2) await Bun.sleep(2);
+  expect(store.tv?.host).toBe("old");
+  expect(other.received).toEqual([]);
+  controller.setActive(false);
+  other.stop();
+});
+
+test("asks only the addresses of a private home network", async () => {
+  const home = neighbours("192.168.1.7");
+  expect(home).toHaveLength(253);
+  expect(home).not.toContain("192.168.1.7");
+  for (const own of ["", "0.0.0.0", "8.8.8.8", "172.32.0.4", "169.254.1.2"]) expect(neighbours(own)).toEqual([]);
+
+  const open = await sweep(home, async (host) => host.endsWith(".20") || host.endsWith(".200"), () => false);
+  expect(open).toEqual(["192.168.1.20", "192.168.1.200"]);
+  expect(mergeFound([{ host: "192.168.1.20", service: "MS" }], open)).toEqual([
+    { host: "192.168.1.20", service: "MS" },
+    { host: "192.168.1.200" },
+  ]);
+  let asked = 0;
+  await sweep(home, async () => (asked++, false), () => true);
+  expect(asked).toBe(0);
 });

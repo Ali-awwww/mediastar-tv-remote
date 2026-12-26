@@ -14,12 +14,18 @@ import { keyboardScrollProps } from "@/lib/motion";
 import { symbolProps } from "@/lib/symbols";
 import { fonts, space, useThemeColors } from "@/lib/theme";
 import type { Tv } from "@/lib/tv/controller";
-import { canConnect, discover, type FoundTv, identity } from "@/lib/tv/device";
+import { canConnect, discover, identity } from "@/lib/tv/device";
 import { cleanCode, parseAddress } from "@/lib/tv/input";
-import { remote } from "@/lib/tv/remote";
+import { autoChoice, type FoundTv } from "@/lib/tv/nearby";
+import { remote, useTv } from "@/lib/tv/remote";
 import { type Failure, type Pairing, TvError } from "@/lib/tv/session";
 
-const SEARCH_PATIENCE = 8000;
+const SEARCH_PATIENCE = 14_000;
+/** Time for a second TV to show up before the only one is asked for its code. */
+const SETTLE = 2000;
+const TV_NAME = "شاشة ميديا ستار";
+
+const toTv = ({ host, service }: FoundTv): Tv => ({ name: service ?? TV_NAME, host, service });
 
 type Step =
   | { at: "choose" }
@@ -51,10 +57,17 @@ const FAILURES: Record<Failure, { title: string; body: string }> = {
   },
 };
 
+type PairProps = {
+  onPaired?: () => void;
+  header?: boolean;
+  /** The TV to pair again: it is asked for its code at once. */
+  again?: Tv | null;
+};
+
 /** Finds the TV, asks it for its code, and hands it to the remote. */
-export function PairScreen({ onPaired, header }: { onPaired?: () => void; header?: boolean }) {
+export function PairScreen({ onPaired, header, again }: PairProps) {
   const insets = useSafeAreaInsets();
-  const [step, setStep] = useState<Step>({ at: "choose" });
+  const [step, setStep] = useState<Step>(again ? { at: "asking", tv: again } : { at: "choose" });
   /** The pairing on screen; leaving it lets the TV close its code. */
   const current = useRef<Pairing | null>(null);
   const attempt = useRef(0);
@@ -65,15 +78,6 @@ export function PairScreen({ onPaired, header }: { onPaired?: () => void; header
     current.current?.cancel();
     current.current = null;
   };
-  useEffect(() => {
-    // Made while the person looks for the TV, so the first pairing does not wait for it.
-    if (canConnect) identity().catch(() => {});
-    return () => {
-      leave();
-      // Coming from a paired TV without finishing: its remote takes the line back.
-      if (!paired.current) remote.retry();
-    };
-  }, []);
 
   const ask = async (tv: Tv) => {
     leave();
@@ -88,6 +92,18 @@ export function PairScreen({ onPaired, header }: { onPaired?: () => void; header
       if (id === attempt.current) setStep({ at: "failed", tv, reason: error instanceof TvError ? error.reason : "unreachable" });
     }
   };
+
+  useEffect(() => {
+    // Made while the person looks for the TV, so the first pairing does not wait for it.
+    if (canConnect) identity().catch(() => {});
+    // Without the remembered key: the TV may have made a new one, and the code vouches for it.
+    if (again) void ask({ name: again.name, host: again.host, service: again.service });
+    return () => {
+      leave();
+      // Coming from a paired TV without finishing: its remote takes the line back.
+      if (!paired.current) remote.retry();
+    };
+  }, []);
 
   const restart = () => {
     leave();
@@ -165,6 +181,14 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
   const [address, setAddress] = useState("");
   const [invalid, setInvalid] = useState(false);
 
+  const { auto } = useTv();
+  const choice = manual ? null : autoChoice(auto, found);
+  useEffect(() => {
+    if (!choice) return;
+    const timer = setTimeout(() => onChoose(toTv(choice)), SETTLE);
+    return () => clearTimeout(timer);
+  }, [choice?.host, choice?.service]);
+
   useEffect(() => {
     const stop = discover(setFound);
     const timer = setTimeout(() => setSlow(true), SEARCH_PATIENCE);
@@ -177,7 +201,7 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
   const submit = () => {
     const host = parseAddress(address);
     setInvalid(!host);
-    if (host) onChoose({ name: "شاشة ميديا ستار", host });
+    if (host) onChoose({ name: TV_NAME, host });
   };
 
   return (
@@ -202,13 +226,14 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
         <View className="overflow-hidden rounded-card bg-card">
           {found.map((tv) => (
             <Pressable
-              key={tv.name}
+              key={tv.host}
               accessibilityRole="button"
-              onPress={() => onChoose({ name: tv.name, host: tv.host, service: tv.name })}
+              onPress={() => onChoose(toTv(tv))}
               className="min-h-[64px] flex-row items-center gap-item border-b-hairline border-border px-inset py-item active:bg-secondary"
             >
               <SymbolView {...symbolProps("tv")} size={26} tintColor={colors.primary} />
-              <Text className="flex-1 font-heading text-[17px]">{tv.name}</Text>
+              <Text className="flex-1 font-heading text-[17px]">{tv.service ?? TV_NAME}</Text>
+              {tv.service ? null : <Text className="text-[15px] text-muted-foreground">{tv.host}</Text>}
               <SymbolView {...symbolProps("chevron.left")} size={18} tintColor={colors.mutedForeground} />
             </Pressable>
           ))}
@@ -217,11 +242,13 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
               <>
                 <ActivityIndicator />
                 <Text className="flex-1 text-[15px] leading-6 text-muted-foreground">
-                  {found.length
-                    ? "نبحث عن شاشات أخرى"
-                    : slow
-                      ? "لم تظهر شاشة بعد. ما زلنا نبحث، ويمكنك كتابة عنوانها."
-                      : "نبحث في شبكة البيت"}
+                  {choice
+                    ? "وجدنا شاشتك، وسيظهر الرمز عليها"
+                    : found.length
+                      ? "نبحث عن شاشات أخرى"
+                      : slow
+                        ? "لم تظهر شاشة بعد. ما زلنا نبحث، ويمكنك كتابة عنوانها."
+                        : "نبحث في شبكة البيت"}
                 </Text>
               </>
             ) : (

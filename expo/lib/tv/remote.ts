@@ -4,9 +4,11 @@ import { AppState } from "react-native";
 
 import { createController, type Tv } from "./controller";
 import { connect, discover, identity, phoneName } from "./device";
+import type { FoundTv } from "./nearby";
 
 const STORAGE_KEY = "tv";
-const LOCATE_LIMIT = 5000;
+/** Long enough for the announcements and one pass over the addresses. */
+const LOCATE_LIMIT = 14_000;
 
 /** The one connection of the app. */
 export const remote = createController({
@@ -24,16 +26,17 @@ export const remote = createController({
   locate: (service) =>
     new Promise((resolve) => {
       let stop = () => {};
-      const finish = (host: string | null) => {
+      let seen: FoundTv[] = [];
+      const finish = () => {
         clearTimeout(timer);
         stop();
-        resolve(host);
+        resolve(seen);
       };
-      const timer = setTimeout(() => finish(null), LOCATE_LIMIT);
+      const timer = setTimeout(finish, LOCATE_LIMIT);
       stop = discover((tvs) => {
-        const match = tvs.find((tv) => tv.name === service);
-        if (match) finish(match.host);
-      });
+        seen = tvs;
+        if (service && tvs.some((tv) => tv.service === service)) finish();
+      }, service);
     }),
 });
 

@@ -1,4 +1,5 @@
 import type { Identity } from "./identity";
+import type { FoundTv } from "./nearby";
 import { type Connect, type KeyName, openRemote, pair, type Pairing, type Remote, TvError } from "./session";
 
 export type Tv = {
@@ -30,6 +31,8 @@ export type TvState = {
   app: string;
   /** A text field is open on the TV. */
   typing: boolean;
+  /** The app may ask a TV for its code by itself: none was saved, asked or removed since it opened. */
+  auto: boolean;
 };
 
 export type Deps = {
@@ -37,19 +40,22 @@ export type Deps = {
   identity(): Promise<Identity>;
   load(): Promise<Tv | null>;
   save(tv: Tv | null): Promise<void>;
-  /** Looks for an announced TV by name and gives its present address. */
-  locate(service: string): Promise<string | null>;
+  /** Looks for TVs on the home network, ending early at the one that announces this name. */
+  locate(service?: string): Promise<FoundTv[]>;
   phoneName: string;
   /** Milliseconds between attempts; the last one repeats. */
   retryDelays?: number[];
 };
+
+/** While the TV is not reached, one look around the network every this many attempts. */
+const LOOK_EVERY = 4;
 
 const FRESH = { on: true, volume: null, app: "", typing: false };
 
 export function createController(deps: Deps) {
   const delays = deps.retryDelays ?? [1000, 2000, 4000, 8000];
   const listeners = new Set<() => void>();
-  let state: TvState = { loaded: false, tv: null, link: "offline", ...FRESH };
+  let state: TvState = { loaded: false, tv: null, link: "offline", auto: true, ...FRESH };
   let remote: Remote | null = null;
   let active = false;
   /** Every start or stop begins a new run; an older one sees it and leaves. */
@@ -70,22 +76,37 @@ export function createController(deps: Deps) {
       };
     });
 
+  /** Where the paired TV may be now. Its key tells it apart; until that is known, only its own name will do. */
+  async function lookAround(tv: Tv) {
+    const found = await deps.locate(tv.service);
+    return found.filter(
+      ({ host, service }) => host !== tv.host && (tv.modulus || (service !== undefined && service === tv.service)),
+    );
+  }
+
   async function keepConnected(id: number) {
     let failures = 0;
     let refusals = 0;
+    let taken = false;
+    let places: FoundTv[] = [];
     while (id === run && state.tv) {
       const tv = state.tv;
+      const place = places.shift();
       set({ link: failures ? "offline" : "connecting" });
       try {
         const identity = await deps.identity();
         if (id !== run) return;
-        const session = await openRemote(deps.connect, { host: tv.host, identity, modulus: tv.modulus }, (report) => {
+        const target = { host: place?.host ?? tv.host, identity, modulus: tv.modulus };
+        const session = await openRemote(deps.connect, target, (report) => {
           if (id === run) set(report);
         });
         if (id !== run) return session.close();
         remote = session;
         failures = 0;
         refusals = 0;
+        taken = false;
+        places = [];
+        if (place) await update({ host: place.host, service: place.service ?? tv.service });
         if (!tv.modulus) await update({ modulus: session.modulus });
         set({ link: "connected" });
         await session.closed;
@@ -97,16 +118,18 @@ export function createController(deps: Deps) {
         if (id !== run) return;
         const reason = error instanceof TvError ? error.reason : "unreachable";
         if (reason === "unavailable") return set({ link: "unavailable" });
+        // Another device at a guessed address says nothing about our TV.
+        if (place) continue;
         // One hang-up can be a TV that is just starting; two in a row is a refusal.
-        if (reason === "changed" || (reason === "rejected" && ++refusals >= 2)) return set({ link: "unpaired" });
+        if (reason === "rejected" && ++refusals >= 2) return set({ link: "unpaired" });
+        // Another device has our TV's address: the TV moved, unless a look around already failed to find it.
+        if (reason === "changed" && taken) return set({ link: "unpaired" });
+        taken = reason === "changed";
         set({ link: "offline" });
-        if (++failures === 2 && tv.service) {
-          const host = await deps.locate(tv.service);
+        if (taken || ++failures % LOOK_EVERY === 2) {
+          places = await lookAround(tv);
           if (id !== run) return;
-          if (host && host !== tv.host) {
-            await update({ host });
-            continue;
-          }
+          if (places.length || taken) continue;
         }
         await pause(delays[Math.min(failures, delays.length) - 1]);
       }
@@ -139,7 +162,7 @@ export function createController(deps: Deps) {
     },
     async load() {
       const tv = await deps.load().catch(() => null);
-      set({ loaded: true, tv, link: "connecting" });
+      set({ loaded: true, tv, link: "connecting", auto: !tv });
       restart();
     },
     /** The app came to the front, or left it. */
@@ -151,6 +174,7 @@ export function createController(deps: Deps) {
     retry: restart,
     async pair(target: { host: string }): Promise<Pairing> {
       halt();
+      set({ auto: false });
       return pair(deps.connect, target.host, await deps.identity(), deps.phoneName);
     },
     async use(tv: Tv) {
@@ -161,7 +185,7 @@ export function createController(deps: Deps) {
     rename: (name: string) => update({ name }),
     async forget() {
       halt();
-      set({ tv: null, link: "offline", ...FRESH });
+      set({ tv: null, link: "offline", auto: false, ...FRESH });
       await deps.save(null);
     },
     demo(on: boolean) {
