@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "MediaStar TV Remote",
+    "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "pc8fc6d1ee3b6409d90629a30771c96a2",
+    "platforms": ["ios", "android", "web"],
+    "ios": {
+      "supportsTablet": false,
+      "requireFullScreen": true,
+      "bundleIdentifier": "app.mediastartvremote.mc6mnm"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "./plugins/lovable-android-min-sdk",
+      "expo-router",
+      "expo-asset",
+      "expo-status-bar",
+      "expo-web-browser",
+      "expo-image",
+      "expo-font"
+    ],
+    "android": {
+      "package": "app.mediastartvremote.mc6mnm"
+    }
+  }
+}
