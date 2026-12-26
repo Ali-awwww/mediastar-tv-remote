@@ -3,6 +3,7 @@ import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ShowcaseButtons } from "@/components/ShowcaseButtons";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
@@ -89,6 +90,7 @@ export default function SettingsScreen() {
             حذف الشاشة من التطبيق
           </Button>
         )}
+        <ShowcaseButtons />
       </ScrollView>
     </KeyboardAvoidingView>
   );

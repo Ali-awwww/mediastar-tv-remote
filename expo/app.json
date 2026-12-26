@@ -1,12 +1,12 @@
 {
   "expo": {
-    "name": "MediaStar",
+    "name": "ريموت ميديا ستار",
     "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "scheme": "pc8fc6d1ee3b6409d90629a30771c96a2",
+    "scheme": "mediastarremote",
     "platforms": [
       "ios",
       "android",
@@ -59,7 +59,8 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon-android.png",
         "backgroundColor": "#181819"
-      }
+      },
+      "versionCode": 1
     }
   }
 }
