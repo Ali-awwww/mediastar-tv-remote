@@ -47,3 +47,8 @@
 [role="tablist"] [role="tab"] > div[dir] {
   flex-shrink: 0;
 }
+
+/* The web header does not mirror its back arrow; the phone's own header does. */
+[dir="rtl"] a[aria-label$=", back"] > div:first-child {
+  transform: scaleX(-1);
+}

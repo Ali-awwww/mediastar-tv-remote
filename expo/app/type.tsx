@@ -62,6 +62,7 @@ export default function TypeScreen() {
           placeholder="اكتب هنا"
           autoFocus
           className="min-h-[60px] text-xl"
+          style={{ writingDirection: "rtl" }}
         />
         <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-muted-foreground">
           {hint}

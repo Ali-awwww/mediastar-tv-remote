@@ -53,6 +53,7 @@ export default function SettingsScreen() {
             returnKeyType="done"
             maxLength={30}
             className="min-h-[56px]"
+            style={{ writingDirection: "rtl" }}
           />
         </View>
 
