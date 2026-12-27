@@ -94,6 +94,12 @@ export function RemoteScreen() {
         </RemoteKey>
       </View>
 
+      {tv?.kind === "companion" && !demo ? (
+        <Text className="text-center text-[13px] leading-5 text-muted-foreground">
+          التحكم عبر التطبيق على الشاشة: الأسهم وموافق والروابط تعمل داخل التطبيق، أما الصوت والتشغيل
+          فلا يستطيع التطبيق تغييرهما في الجهاز.
+        </Text>
+      ) : null}
       {demo || link === "unpaired" ? (
         <Button
           className="min-h-[52px]"

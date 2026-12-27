@@ -10,23 +10,29 @@ import { Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
 import { success } from "@/lib/haptics";
 import { readable } from "@/lib/layout";
+import { setMode } from "@/lib/mode";
 import { keyboardScrollProps } from "@/lib/motion";
 import type { SFSymbol } from "expo-symbols";
 
 import { symbolProps } from "@/lib/symbols";
 import { fonts, space, useThemeColors } from "@/lib/theme";
 import type { Tv } from "@/lib/tv/controller";
-import { canConnect, discoverDevices, identity } from "@/lib/tv/device";
+import { COMPANION_PORT } from "@/lib/tv/companion";
+import { canConnect, discoverDevices, identity, pairCompanion } from "@/lib/tv/device";
 import { CAPABILITY_LABEL, type DeviceKind, type FoundDevice, isScreen } from "@/lib/tv/devices";
 import { cleanCode, parseAddress } from "@/lib/tv/input";
 import { autoChoice, type FoundTv } from "@/lib/tv/nearby";
 import { remote, useTv } from "@/lib/tv/remote";
 import { type Failure, type Pairing, TvError } from "@/lib/tv/session";
 
-const SEARCH_PATIENCE = 14_000;
+import { SendToTv } from "./SendToTv";
+
+/** The search always ends: after this the spinner stops and the result stands with a retry. */
+const SEARCH_LIMIT = 20_000;
 /** Time for a second TV to show up before the only one is asked for its code. */
 const SETTLE = 2000;
 const TV_NAME = "شاشة ميديا ستار";
+const KIND_LABEL_FALLBACK = "جهاز";
 
 const toTv = ({ host, service }: FoundTv): Tv => ({ name: service ?? TV_NAME, host, service });
 
@@ -46,6 +52,7 @@ const KIND_ICON: Record<DeviceKind, SFSymbol> = {
 
 type Step =
   | { at: "choose" }
+  | { at: "companion"; device: FoundDevice; code?: string }
   | { at: "asking"; tv: Tv }
   | { at: "code"; tv: Tv; pairing: Pairing }
   | { at: "failed"; tv: Tv; reason: Failure };
@@ -79,12 +86,30 @@ type PairProps = {
   header?: boolean;
   /** The TV to pair again: it is asked for its code at once. */
   again?: Tv | null;
+  /** From a QR scanned off the screen: pair with it by its code at once. */
+  companionLink?: { host: string; port: number; code: string };
 };
 
 /** Finds the TV, asks it for its code, and hands it to the remote. */
-export function PairScreen({ onPaired, header, again }: PairProps) {
+export function PairScreen({ onPaired, header, again, companionLink }: PairProps) {
   const insets = useSafeAreaInsets();
-  const [step, setStep] = useState<Step>(again ? { at: "asking", tv: again } : { at: "choose" });
+  const [step, setStep] = useState<Step>(
+    companionLink
+      ? {
+          at: "companion",
+          device: {
+            host: companionLink.host,
+            name: "شاشة ميديا ستار",
+            kind: "tv",
+            capability: "companion",
+            port: companionLink.port,
+          },
+          code: companionLink.code,
+        }
+      : again
+        ? { at: "asking", tv: again }
+        : { at: "choose" },
+  );
   /** The pairing on screen; leaving it lets the TV close its code. */
   const current = useRef<Pairing | null>(null);
   const attempt = useRef(0);
@@ -108,6 +133,22 @@ export function PairScreen({ onPaired, header, again }: PairProps) {
     } catch (error) {
       if (id === attempt.current) setStep({ at: "failed", tv, reason: error instanceof TvError ? error.reason : "unreachable" });
     }
+  };
+
+  const askCompanion = async (device: FoundDevice, code: string) => {
+    const port = device.port ?? COMPANION_PORT;
+    const pairedWith = await pairCompanion(device.host, port, code);
+    success();
+    paired.current = true;
+    await remote.use({
+      name: pairedWith.name || device.name,
+      host: device.host,
+      service: device.service ?? device.name,
+      kind: "companion",
+      port,
+      token: pairedWith.token,
+    });
+    onPaired?.();
   };
 
   useEffect(() => {
@@ -136,10 +177,17 @@ export function PairScreen({ onPaired, header, again }: PairProps) {
         contentContainerStyle={{ ...readable, flexGrow: 1, paddingBottom: insets.bottom + space.margin }}
       >
         {step.at === "choose" ? (
-          <Choose onChoose={ask} header={header} />
+          <Choose onChoose={ask} onCompanion={(device) => setStep({ at: "companion", device })} header={header} />
         ) : (
           <View className="flex-1 gap-margin px-margin" style={{ paddingTop: header ? space.group : insets.top + space.pause }}>
-            {step.at === "asking" ? (
+            {step.at === "companion" ? (
+              <CompanionCode
+                device={step.device}
+                initial={step.code}
+                onPair={(code) => askCompanion(step.device, code)}
+                onCancel={restart}
+              />
+            ) : step.at === "asking" ? (
               <Message title={`نطلب الرمز من ${step.tv.name}`} body="سيظهر على الشاشة رمز من ستة أحرف وأرقام.">
                 <View className="items-start py-item">
                   <ActivityIndicator />
@@ -191,10 +239,13 @@ function Message({ title, body, children }: { title: string; body: string; child
   );
 }
 
-function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boolean }) {
+function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void; onCompanion: (device: FoundDevice) => void; header?: boolean }) {
   const colors = useThemeColors();
   const [found, setFound] = useState<FoundDevice[]>([]);
-  const [slow, setSlow] = useState(false);
+  const [searching, setSearching] = useState(true);
+  const [round, setRound] = useState(0);
+  const [advanced, setAdvanced] = useState(false);
+  const [send, setSend] = useState(false);
   const [manual, setManual] = useState(false);
   const [address, setAddress] = useState("");
   const [invalid, setInvalid] = useState(false);
@@ -214,13 +265,18 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
   }, [choice?.host, choice?.service]);
 
   useEffect(() => {
+    setSearching(true);
     const stop = discoverDevices(setFound);
-    const timer = setTimeout(() => setSlow(true), SEARCH_PATIENCE);
+    // The search ends on time whatever the network does; retry starts it fresh.
+    const timer = setTimeout(() => {
+      stop();
+      setSearching(false);
+    }, SEARCH_LIMIT);
     return () => {
       stop();
       clearTimeout(timer);
     };
-  }, []);
+  }, [round]);
 
   const submit = () => {
     const host = parseAddress(address);
@@ -230,12 +286,16 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
 
   const tap = (device: FoundDevice) => {
     if (device.capability === "full") return onChoose(toTv(device));
+    if (device.capability === "companion") return onCompanion(device);
     if (device.capability === "web" && device.url) return void Linking.openURL(device.url);
     setNote(
       device.capability === "media"
-        ? `${device.name}: تستقبل الوسائط، ولا تقبل أزرار ريموت. التحكم الكامل لشاشات Google TV وAndroid TV.`
-        : `${device.name}: يظهر هنا للتعرف عليه فقط، ولا يتحكم به التطبيق.`,
+        ? `${device.name}: شاشة تستقبل الوسائط والمشاركة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه واختر «شاشة»، فيظهر رمز تكتبه هنا مرة واحدة.`
+        : isScreen(device)
+          ? `${device.name}: شاشة وجدناها على الشبكة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه واختر «شاشة»، فيظهر رمز تكتبه هنا مرة واحدة.`
+          : `${device.name}: يظهر هنا للتعرف عليه فقط، ولا يتحكم به التطبيق.`,
     );
+    setSend(true);
   };
 
   const row = (device: FoundDevice) => (
@@ -249,10 +309,11 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
       <View className="flex-1 gap-[2px]">
         <Text className="font-heading text-[17px]">{device.name}</Text>
         <Text className="text-[13px] leading-5 text-muted-foreground">
-          {device.detail ?? device.host} · {CAPABILITY_LABEL[device.capability]}
+          {device.detail ?? KIND_LABEL_FALLBACK} · {CAPABILITY_LABEL[device.capability]} · {device.host}
+          {device.ports?.length ? ` · منافذ ${device.ports.join("، ")}` : ""}
         </Text>
       </View>
-      {device.capability === "full" || device.capability === "web" ? (
+      {device.capability === "full" || device.capability === "companion" || device.capability === "web" ? (
         <SymbolView {...symbolProps("chevron.left")} size={18} tintColor={colors.mutedForeground} />
       ) : null}
     </Pressable>
@@ -281,18 +342,26 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
           {screens.map(row)}
           <View className="min-h-[64px] flex-row items-center gap-item px-inset py-item">
             {canConnect ? (
-              <>
-                <ActivityIndicator />
-                <Text className="flex-1 text-[15px] leading-6 text-muted-foreground">
-                  {choice
-                    ? "وجدنا شاشتك، وسيظهر الرمز عليها"
-                    : controllable.length
-                      ? "نبحث عن شاشات أخرى"
-                      : slow
-                        ? "لم تظهر شاشة تقبل التحكم بعد. ما زلنا نبحث، ويمكنك كتابة عنوانها."
-                        : "نبحث في شبكة البيت"}
+              searching ? (
+                <>
+                  <ActivityIndicator />
+                  <Text className="flex-1 text-[15px] leading-6 text-muted-foreground">
+                    {choice
+                      ? "وجدنا شاشتك، وسيظهر الرمز عليها"
+                      : screens.length
+                        ? `وجدنا ${screens.length} شاشة، وما زلنا نبحث عن غيرها`
+                        : "نبحث في شبكة البيت عن كل الشاشات والأجهزة"}
+                  </Text>
+                </>
+              ) : (
+                <Text accessibilityLiveRegion="polite" className="flex-1 text-[15px] leading-6 text-muted-foreground">
+                  {controllable.length || screens.some((device) => device.capability === "companion")
+                    ? `انتهى البحث: وجدنا ${screens.length} شاشة. اختر شاشتك من القائمة.`
+                    : screens.length
+                      ? `انتهى البحث: وجدنا ${screens.length} شاشة تستقبل الوسائط، ولا واحدة تقبل أزرار ريموت مباشرة. الحل: ثبّت هذا التطبيق على الشاشة وافتحه واختر «شاشة».`
+                      : "انتهى البحث ولم نجد أي شاشة. تأكد أن الشاشة تعمل وأنها والهاتف على شبكة الواي فاي نفسها، ثم أعد البحث."}
                 </Text>
-              </>
+              )
             ) : (
               <>
                 <SymbolView {...symbolProps("iphone")} size={26} tintColor={colors.primary} />
@@ -301,6 +370,12 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
             )}
           </View>
         </View>
+
+        {!searching && canConnect ? (
+          <Button className="min-h-[52px]" onPress={() => setRound(round + 1)}>
+            إعادة البحث
+          </Button>
+        ) : null}
 
         {note ? (
           <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-muted-foreground">
@@ -318,43 +393,60 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
         ) : null}
 
         <View className="gap-item">
-          {manual ? (
+          <Button variant="tinted" className="min-h-[52px]" onPress={() => setSend(!send)}>
+            {send ? "إخفاء طريقة إرسال التطبيق إلى الشاشة" : "أرسل التطبيق نفسه إلى الشاشة"}
+          </Button>
+          {send ? <SendToTv /> : null}
+          <Button variant="tinted" className="min-h-[52px]" onPress={() => setMode("screen")}>
+            هذا الجهاز هو الشاشة
+          </Button>
+        </View>
+
+        <View className="gap-item">
+          <Button variant="ghost" className="min-h-[52px]" onPress={() => setAdvanced(!advanced)}>
+            {advanced ? "إخفاء الخيارات المتقدمة" : "خيارات متقدمة"}
+          </Button>
+          {advanced ? (
             <View className="gap-item">
-              <Text className="text-[15px] leading-6 text-muted-foreground">
-                عنوان الشاشة (IP) موجود في إعداداتها، عند الشبكة المتصلة.
-              </Text>
-              <Input
-                accessibilityLabel="عنوان الشاشة"
-                value={address}
-                onChangeText={(value) => {
-                  setAddress(value);
-                  setInvalid(false);
-                }}
-                onSubmitEditing={submit}
-                placeholder="192.168.1.5"
-                keyboardType={Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad"}
-                autoCorrect={false}
-                autoFocus
-                className="min-h-[56px] text-xl"
-                style={{ direction: "ltr", textAlign: "center" }}
-              />
-              {invalid ? (
-                <Text className="text-[15px] text-destructive">اكتب أربعة أرقام بينها نقاط، مثل 192.168.1.5</Text>
-              ) : null}
-              <Button className="min-h-[52px]" onPress={submit}>
-                اتصال
-              </Button>
+              {manual ? (
+                <View className="gap-item">
+                  <Text className="text-[15px] leading-6 text-muted-foreground">
+                    عنوان الشاشة (IP) موجود في إعداداتها، عند الشبكة المتصلة. لا ينفع إلا لشاشات Google TV
+                    وAndroid TV.
+                  </Text>
+                  <Input
+                    accessibilityLabel="عنوان الشاشة"
+                    value={address}
+                    onChangeText={(value) => {
+                      setAddress(value);
+                      setInvalid(false);
+                    }}
+                    onSubmitEditing={submit}
+                    placeholder="192.168.1.5"
+                    keyboardType={Platform.OS === "ios" ? "numbers-and-punctuation" : "decimal-pad"}
+                    autoCorrect={false}
+                    className="min-h-[56px] text-xl"
+                    style={{ direction: "ltr", textAlign: "center" }}
+                  />
+                  {invalid ? (
+                    <Text className="text-[15px] text-destructive">اكتب أربعة أرقام بينها نقاط، مثل 192.168.1.5</Text>
+                  ) : null}
+                  <Button className="min-h-[52px]" onPress={submit}>
+                    اتصال
+                  </Button>
+                </View>
+              ) : (
+                <Button variant="tinted" className="min-h-[52px]" onPress={() => setManual(true)}>
+                  كتابة عنوان الشاشة
+                </Button>
+              )}
+              {header ? null : (
+                <Button variant="ghost" className="min-h-[52px]" onPress={() => remote.demo(true)}>
+                  تجربة الأزرار بدون شاشة
+                </Button>
+              )}
             </View>
-          ) : (
-            <Button variant="tinted" className="min-h-[52px]" onPress={() => setManual(true)}>
-              كتابة عنوان الشاشة
-            </Button>
-          )}
-          {header ? null : (
-            <Button variant="ghost" className="min-h-[52px]" onPress={() => remote.demo(true)}>
-              تجربة الأزرار بدون شاشة
-            </Button>
-          )}
+          ) : null}
         </View>
       </View>
     </>
@@ -411,6 +503,84 @@ function Code({ pairing, onDone, onFailed, onCancel }: CodeProps) {
       {wrong ? (
         <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-destructive">
           الرمز لا يطابق ما على الشاشة. راجعه وصحّحه.
+        </Text>
+      ) : null}
+      {busy ? <ActivityIndicator /> : null}
+      <Button variant="tinted" className="min-h-[52px]" onPress={onCancel}>
+        إلغاء
+      </Button>
+    </Message>
+  );
+}
+
+type CompanionCodeProps = {
+  device: FoundDevice;
+  initial?: string;
+  onPair: (code: string) => Promise<void>;
+  onCancel: () => void;
+};
+
+/** The six digits the companion app shows on the screen; typed once, then remembered. */
+function CompanionCode({ device, initial, onPair, onCancel }: CompanionCodeProps) {
+  const colors = useThemeColors();
+  const [code, setCode] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const tried = useRef(false);
+
+  const submit = async (value: string) => {
+    if (value.length < 6 || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onPair(value);
+    } catch (failure) {
+      setBusy(false);
+      setError(
+        failure instanceof TvError && failure.reason === "wrong-code"
+          ? "الرمز غير صحيح. راجعه كما يظهر على الشاشة وصحّحه."
+          : "لم نصل إلى الشاشة. تأكد أن التطبيق مفتوح عليها وأنها على شبكة الواي فاي نفسها.",
+      );
+    }
+  };
+
+  useEffect(() => {
+    // Arrived by scanning the screen's QR: the code came with it.
+    if (initial && !tried.current) {
+      tried.current = true;
+      setCode(initial);
+      void submit(initial);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial]);
+
+  return (
+    <Message
+      title={`اكتب الرمز الظاهر على ${device.name}`}
+      body="ستة أرقام يعرضها التطبيق على الشاشة. تكتبه مرة واحدة فقط، وبعدها تتصل وحدها."
+    >
+      <TextInput
+        accessibilityLabel="رمز الاتصال"
+        value={code}
+        onChangeText={(value) => {
+          const next = value.replace(/[^0-9٠-٩]/g, "").replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) & 15)).slice(0, 6);
+          setCode(next);
+          setError("");
+          if (next.length === 6) void submit(next);
+        }}
+        editable={!busy}
+        autoFocus={!initial}
+        keyboardType="number-pad"
+        autoCorrect={false}
+        placeholder="------"
+        placeholderTextColor={colors.mutedForeground}
+        selectionColor={colors.primary}
+        className="min-h-[96px] rounded-card border border-border bg-glass text-primary"
+        style={{ direction: "ltr", textAlign: "center", fontFamily: fonts.display, fontSize: 56, letterSpacing: 8 }}
+      />
+      {error ? (
+        <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-destructive">
+          {error}
         </Text>
       ) : null}
       {busy ? <ActivityIndicator /> : null}
