@@ -2,7 +2,7 @@
   "expo": {
     "name": "ريموت ميديا ستار",
     "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -20,7 +20,17 @@
         "CFBundleDevelopmentRegion": "ar",
         "NSLocalNetworkUsageDescription": "للعثور على شاشتك في شبكة البيت والتحكم بها.",
         "NSBonjourServices": [
-          "_androidtvremote2._tcp"
+          "_androidtvremote2._tcp",
+          "_googlecast._tcp",
+          "_airplay._tcp",
+          "_raop._tcp",
+          "_ipp._tcp",
+          "_printer._tcp",
+          "_smb._tcp",
+          "_hap._tcp",
+          "_matter._tcp",
+          "_spotify-connect._tcp",
+          "_http._tcp"
         ]
       }
     },
@@ -30,10 +40,10 @@
     },
     "plugins": [
       "./plugins/lovable-android-min-sdk",
+      "./plugins/slim-android",
       "expo-router",
       "expo-asset",
       "expo-status-bar",
-      "expo-web-browser",
       "expo-image",
       "expo-font",
       [
@@ -60,7 +70,7 @@
         "foregroundImage": "./assets/icon-android.png",
         "backgroundColor": "#181819"
       },
-      "versionCode": 1
+      "versionCode": 2
     }
   }
 }
