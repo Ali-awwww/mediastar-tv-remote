@@ -9,7 +9,8 @@ import { readable } from "@/lib/layout";
 import { setMode } from "@/lib/mode";
 import { space } from "@/lib/theme";
 import { ACTED_KEYS, COMPANION_PORT, KEY_LABEL } from "@/lib/tv/companion";
-import { canConnect, ownAddress, phoneName, randomCode, startScreen } from "@/lib/tv/device";
+import { canConnect, openReceivedFile, ownAddress, phoneName, randomCode, startScreen } from "@/lib/tv/device";
+import { formatBytes, isApk, percent } from "@/lib/tv/share";
 import { pairLink as httpsPairLink } from "@/lib/tv/pairLink";
 import type { KeyName } from "@/lib/tv/session";
 
@@ -58,6 +59,8 @@ export function ScreenMode() {
   const [note, setNote] = useState("");
   const [typed, setTyped] = useState("");
   const [focus, setFocus] = useState(0);
+  const [incoming, setIncoming] = useState<{ name: string; size: number; received: number } | null>(null);
+  const [received, setReceived] = useState<Array<{ name: string; size: number; uri: string; mime: string }>>([]);
   const focusRef = useRef(0);
   focusRef.current = focus;
 
@@ -85,6 +88,17 @@ export function ScreenMode() {
           setNote(`ارتبط ${phone || "هاتف"} بهذه الشاشة. لن يحتاج الرمز مرة أخرى.`);
         },
         onClients: setClients,
+        onFile: (file) => {
+          if (file.savedUri) {
+            setIncoming(null);
+            setReceived((current) =>
+              [{ name: file.name, size: file.size, uri: file.savedUri ?? "", mime: file.mime }, ...current].slice(0, 20),
+            );
+            setNote(`وصل «${file.name}» من الهاتف وحُفظ هنا.`);
+          } else {
+            setIncoming({ name: file.name, size: file.size, received: file.received });
+          }
+        },
         onKey: (key) => {
           setLastKey(KEY_LABEL[key]);
           if (!ACTED_KEYS.has(key)) return setNote(SHOWN_ONLY[key] ?? "وصلنا الزر.");
@@ -185,6 +199,43 @@ export function ScreenMode() {
         </Button>
       </View>
 
+      {incoming ? (
+        <View className="gap-stack rounded-card bg-card p-inset">
+          <Text accessibilityLiveRegion="polite" className="text-[16px] leading-7">
+            يصل من الهاتف: {incoming.name} — {percent(incoming.received, incoming.size)}٪ (
+            {formatBytes(incoming.received)} من {formatBytes(incoming.size)})
+          </Text>
+          <View className="h-2 overflow-hidden rounded-full bg-secondary" style={{ direction: "ltr" }}>
+            <View className="h-full bg-primary" style={{ width: `${percent(incoming.received, incoming.size)}%` }} />
+          </View>
+        </View>
+      ) : null}
+      {received.length ? (
+        <View className="gap-item rounded-card bg-card p-inset">
+          <Text className="font-heading text-[17px]">ملفات وصلت من الهاتف</Text>
+          {received.map((file) => (
+            <View key={file.uri} className="flex-row items-center gap-item">
+              <Text className="flex-1 text-[15px] leading-6">
+                {file.name} · {formatBytes(file.size)}
+              </Text>
+              <Button
+                variant="tinted"
+                className="min-h-[52px]"
+                onPress={() =>
+                  void openReceivedFile(file.uri, file.mime).then((opened) => {
+                    if (!opened) setNote("لا تطبيق على هذه الشاشة يفتح هذا الملف.");
+                  })
+                }
+              >
+                {isApk(file.name) ? "تثبيت" : "فتح"}
+              </Button>
+            </View>
+          ))}
+          <Text className="text-[13px] leading-5 text-muted-foreground">
+            التثبيت يفتح مثبت أندرويد ويطلب تأكيدك، ولا يُثبَّت شيء وحده.
+          </Text>
+        </View>
+      ) : null}
       {lastKey ? (
         <View className="items-center gap-stack rounded-card bg-card p-inset">
           <Text className="text-[13px] text-muted-foreground">آخر زر وصل من الهاتف</Text>

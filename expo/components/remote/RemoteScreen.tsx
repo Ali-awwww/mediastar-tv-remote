@@ -13,6 +13,7 @@ import { remote, useTv } from "@/lib/tv/remote";
 import type { KeyName } from "@/lib/tv/session";
 
 import { DirectionPad } from "./DirectionPad";
+import { ShareFile } from "./ShareFile";
 import { Display } from "./Display";
 import { IconKey, KeyIcon, RemoteKey } from "./RemoteKey";
 
@@ -100,6 +101,7 @@ export function RemoteScreen() {
           فلا يستطيع التطبيق تغييرهما في الجهاز.
         </Text>
       ) : null}
+      {tv?.kind === "companion" && !demo && link === "connected" ? <ShareFile tv={tv} /> : null}
       {demo || link === "unpaired" ? (
         <Button
           className="min-h-[52px]"
