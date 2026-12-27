@@ -107,7 +107,6 @@ export function createController(deps: Deps) {
         taken = false;
         places = [];
         if (place) await update({ host: place.host, service: place.service ?? tv.service });
-        if (!tv.modulus) await update({ modulus: session.modulus });
         set({ link: "connected" });
         await session.closed;
         remote = null;

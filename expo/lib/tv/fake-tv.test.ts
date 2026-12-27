@@ -146,9 +146,10 @@ test("pairs with the code on the TV, connects, and reports what the TV says", as
   const right = tv.code();
   const typo = (Number.parseInt(right.slice(0, 2), 16) ^ 1).toString(16).padStart(2, "0") + right.slice(2);
   await expect(pairing.finish(typo)).rejects.toMatchObject({ reason: "wrong-code" });
-  await pairing.finish(right);
+  const modulus = await pairing.finish(right);
+  expect(modulus).toBe(modulusOf(tvIdentity));
 
-  await controller.use({ name: "الصالة", host: "tv" });
+  await controller.use({ name: "الصالة", host: "tv", modulus });
   await until("connected");
   expect(store.tv?.modulus).toBe(modulusOf(tvIdentity));
   while (!controller.get().volume) await Bun.sleep(2);
@@ -160,7 +161,7 @@ test("pairs with the code on the TV, connects, and reports what the TV says", as
 test("sends keys, app links and Arabic text the way the TV reads them", async () => {
   const tv = await startTv();
   tv.trust(modulusOf(phone));
-  const { controller, until } = controllerFor(tv, { name: "tv", host: "tv" });
+  const { controller, until } = controllerFor(tv, { name: "tv", host: "tv", modulus: modulusOf(tvIdentity) });
   expect(controller.press("ok")).toBe(false);
   controller.setActive(true);
   await controller.load();
@@ -308,22 +309,30 @@ test("follows the TV when another device took its address", async () => {
   other.stop();
 });
 
-test("does not trust an unnamed device before the TV's key is known", async () => {
+test("a saved TV without its key pairs again instead of trusting the first answer", async () => {
   const other = await startTv(stranger);
   other.trust(modulusOf(phone));
-  let looks = 0;
-  const { controller, store } = controllerFor(
+  const { controller, store, until } = controllerFor(
     other,
     { name: "tv", host: "old", service: "MS" },
-    { locate: async () => (looks++, [{ host: "tv" }]) },
+    { locate: async () => [{ host: "tv", service: "MS" }] },
   );
   controller.setActive(true);
   await controller.load();
-  while (looks < 2) await Bun.sleep(2);
+  await until("unpaired");
   expect(store.tv?.host).toBe("old");
+  expect(store.tv?.modulus).toBeUndefined();
   expect(other.received).toEqual([]);
   controller.setActive(false);
   other.stop();
+});
+
+test("the reader refuses frames and remainders past its cap", () => {
+  const read = createReader(16);
+  expect(() => read(frame(text(1, "x".repeat(64))))).toThrow();
+  const partial = createReader(16);
+  expect(partial(new Uint8Array([16, 1, 2, 3]))).toEqual([]);
+  expect(() => partial(new Uint8Array(64).fill(0x80))).toThrow();
 });
 
 test("asks only the addresses of a private home network", async () => {

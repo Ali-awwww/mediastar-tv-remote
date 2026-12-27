@@ -5,6 +5,7 @@ import type * as SecureStoreModule from "expo-secure-store";
 import { Platform, TurboModuleRegistry } from "react-native";
 import type TcpModule from "react-native-tcp-socket";
 import type ZeroconfModule from "react-native-zeroconf";
+import type UdpModule from "react-native-udp";
 
 import {
   certificatePem,
@@ -14,6 +15,15 @@ import {
   keyPemForAndroid,
   keyPemForApple,
 } from "./identity";
+import {
+  describeDevice,
+  deviceFromMdns,
+  deviceFromSsdp,
+  type FoundDevice,
+  MDNS_TYPES,
+  mergeDevices,
+  SSDP_SEARCH,
+} from "./devices";
 import { type FoundTv, mergeFound, neighbours, sweep } from "./nearby";
 import { type Connect, type Failure, REMOTE_PORT, TvError } from "./session";
 
@@ -22,6 +32,7 @@ const Tcp: typeof TcpModule | null = TurboModuleRegistry?.get("TcpSockets") ? re
 const Zeroconf: typeof ZeroconfModule | null = TurboModuleRegistry?.get("RNZeroconf")
   ? require("react-native-zeroconf").default
   : null;
+const Udp: typeof UdpModule | null = TurboModuleRegistry?.get("UdpSockets") ? require("react-native-udp").default : null;
 const SecureStore: typeof SecureStoreModule | null = requireOptionalNativeModule("ExpoSecureStore")
   ? require("expo-secure-store")
   : null;
@@ -199,5 +210,142 @@ export function discover(onChange: (tvs: FoundTv[]) => void, wanted?: string): (
     clearTimeout(timer);
     zeroconf?.stop();
     zeroconf?.removeDeviceListeners();
+  };
+}
+
+/** How long an SSDP description may take before the device keeps its placeholder name. */
+const DESCRIBE_LIMIT = 3000;
+const SSDP_ROUNDS = 3;
+
+/**
+ * Reports everything recognisable on the home network until the returned function is called:
+ * screens first (Android TV by announcement or by its remote port, DLNA/Chromecast/AirPlay
+ * receivers by announcement or SSDP), then the rest (router, printers, shares, smart home),
+ * each with the capability this app honestly has for it. Local only; nothing is saved.
+ */
+export function discoverDevices(onChange: (devices: FoundDevice[]) => void): () => void {
+  let stopped = false;
+  const seen = new Map<string, FoundDevice>();
+  const report = () => {
+    if (!stopped) onChange(mergeDevices([...seen.values()]));
+  };
+  const add = (key: string, device: FoundDevice | null) => {
+    if (!device || stopped) return;
+    seen.set(key, device);
+    report();
+  };
+
+  // Announcements, one listener per service type.
+  const listeners = Zeroconf
+    ? MDNS_TYPES.map((type) => {
+        const zeroconf = new Zeroconf();
+        const read = () => {
+          for (const [key, device] of seen) if (key.startsWith(`mdns:${type}:`)) seen.delete(key);
+          for (const service of Object.values(zeroconf.getServices())) {
+            if (service.ipv4?.length) {
+              add(
+                `mdns:${type}:${service.name}`,
+                deviceFromMdns(type, { name: service.name, host: service.ipv4[0], port: service.port, txt: service.txt }),
+              );
+            }
+          }
+          report();
+        };
+        zeroconf.on("resolved", read);
+        zeroconf.on("remove", read);
+        zeroconf.on("error", () => {});
+        zeroconf.scan({ type, protocol: "tcp" });
+        return zeroconf;
+      })
+    : [];
+
+  // SSDP: ask every UPnP device to describe itself; answers come back to our port.
+  type UdpSocket = {
+    on(event: "error", listener: () => void): void;
+    on(event: "message", listener: (message: unknown, rinfo: { address: string }) => void): void;
+    bind(port: number, callback: () => void): void;
+    addMembership(address: string): void;
+    send(message: string, offset: undefined, length: undefined, port: number, host: string, callback: () => void): void;
+    close(): void;
+  };
+  let socket: UdpSocket | null = null;
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  if (Udp) {
+    try {
+      socket = Udp.createSocket({ type: "udp4", reusePort: true }) as unknown as UdpSocket;
+      socket.on("error", () => {});
+      socket.on("message", (message, rinfo) => {
+        const device = deviceFromSsdp(String(message), rinfo.address);
+        if (!device) return;
+        const { location, ...card } = device;
+        const key = `ssdp:${device.host}:${device.kind}`;
+        if (!seen.has(key)) add(key, card);
+        if (location && !seen.get(key)?.detail?.includes("·")) {
+          const request = new XMLHttpRequest();
+          request.open("GET", location);
+          request.timeout = DESCRIBE_LIMIT;
+          request.onload = () => {
+            // A description is a small XML file; anything huge is not read into memory whole.
+            if (request.responseText.length <= 256 * 1024) add(key, describeDevice(card, request.responseText));
+          };
+          request.onerror = () => {};
+          request.ontimeout = () => {};
+          request.send();
+        }
+      });
+      socket.bind(0, () => {
+        try {
+          socket?.addMembership("239.255.255.250");
+        } catch {
+          // Membership only helps multicast answers; unicast answers still arrive.
+        }
+        for (let round = 0; round < SSDP_ROUNDS; round++) {
+          timers.push(
+            setTimeout(() => {
+              try {
+                socket?.send(SSDP_SEARCH, undefined, undefined, 1900, "239.255.255.250", () => {});
+              } catch {
+                // No multicast on this network; announcements and the sweep still run.
+              }
+            }, round * 1200),
+          );
+        }
+      });
+    } catch {
+      socket = null;
+    }
+  }
+
+  // A TV that announces nothing still answers on its remote port.
+  const search = async () => {
+    if (!stopped && Network && canConnect && ![...seen.values()].some((device) => device.capability === "full")) {
+      const own = await Network.getIpAddressAsync().catch(() => "");
+      const open = await sweep(neighbours(own), answers, () => stopped);
+      for (const host of open) {
+        add(`sweep:${host}`, {
+          host,
+          name: "شاشة",
+          kind: "tv",
+          capability: "full",
+          detail: "شاشة · تجيب على منفذ الريموت",
+        });
+      }
+    }
+    if (!stopped) timers.push(setTimeout(search, SWEEP_PAUSE));
+  };
+  timers.push(setTimeout(search, ANNOUNCE_LIMIT));
+
+  return () => {
+    stopped = true;
+    timers.forEach(clearTimeout);
+    listeners.forEach((zeroconf) => {
+      zeroconf.stop();
+      zeroconf.removeDeviceListeners();
+    });
+    try {
+      socket?.close();
+    } catch {
+      // Already closed.
+    }
   };
 }

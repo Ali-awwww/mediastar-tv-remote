@@ -113,15 +113,26 @@ export function getMessage(fields: Fields | undefined, field: number): Fields | 
   return value instanceof Uint8Array ? decode(value) : undefined;
 }
 
-/** Collects bytes as they arrive and hands back every complete message. */
-export function createReader() {
+/** The largest message the TV legitimately sends; anything bigger is a hostile or broken peer. */
+export const MAX_FRAME = 64 * 1024;
+
+/**
+ * Collects bytes as they arrive and hands back every complete message.
+ * Throws when a frame claims more than `limit` bytes or the unfinished remainder grows past it,
+ * so a device streaming garbage cannot grow memory without bound.
+ */
+export function createReader(limit = MAX_FRAME) {
   let pending: Uint8Array = new Uint8Array(0);
   return (chunk: Uint8Array): Fields[] => {
     pending = concat(pending, chunk);
     const messages: Fields[] = [];
     for (;;) {
       const size = readVarint(pending, 0);
-      if (size.next < 0 || pending.length < size.next + size.value) return messages;
+      if (size.next >= 0 && size.value > limit) throw new RangeError("frame too large");
+      if (size.next < 0 || pending.length < size.next + size.value) {
+        if (pending.length > limit + 5) throw new RangeError("frame too large");
+        return messages;
+      }
       messages.push(decode(pending.slice(size.next, size.next + size.value)));
       pending = pending.slice(size.next + size.value);
     }

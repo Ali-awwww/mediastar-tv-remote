@@ -1,7 +1,7 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 
 import { EXPONENT, hexToBytes, type Identity, modulusOf, normalizeHex } from "./identity";
-import { block, concat, createReader, type Fields, frame, getInt, getMessage, getText, int, text } from "./wire";
+import { block, concat, createReader, type Fields, frame, getInt, getMessage, getText, int, MAX_FRAME, text } from "./wire";
 
 // Android TV Remote Service v2, as Google TV sets run it: pairing on one port, commands on another.
 export const PAIRING_PORT = 6467;
@@ -10,6 +10,16 @@ export const REMOTE_PORT = 6466;
 /** The TV pings every five seconds; after three missed pings the line is dead. */
 const SILENCE_LIMIT = 16_000;
 const ANSWER_LIMIT = 10_000;
+/** Reading the peer certificate must not hang the connection open forever. */
+const MODULUS_LIMIT = 5_000;
+
+/** The peer modulus, or "" when it cannot be read in time. */
+async function modulusWithin(socket: Socket): Promise<string> {
+  return Promise.race([
+    socket.peerModulus().catch(() => ""),
+    new Promise<string>((resolve) => setTimeout(() => resolve(""), MODULUS_LIMIT)),
+  ]);
+}
 
 export type Failure =
   /** Nothing answers at this address. */
@@ -74,8 +84,11 @@ const pairingMessage = (...parts: Uint8Array[]) => frame(int(1, 2), int(2, OK), 
 const HEX_CODE = [int(1, 3), int(2, 6)];
 
 export type Pairing = {
-  /** Resolves once the TV accepts the code; throws `wrong-code` when it does not match. */
-  finish(code: string): Promise<void>;
+  /**
+   * Resolves with the TV certificate modulus once the TV accepts the code, so the caller can
+   * save it with the TV at pairing time; throws `wrong-code` when the code does not match.
+   */
+  finish(code: string): Promise<string>;
   cancel(): void;
 };
 
@@ -133,9 +146,22 @@ export async function pair(connect: Connect, host: string, identity: Identity, p
 
   socket = await connect(
     { host, port: PAIRING_PORT, identity },
-    { onData: (bytes) => read(bytes).forEach(handle), onClose: () => fail("rejected") },
+    {
+      onData: (bytes) => {
+        try {
+          read(bytes).forEach(handle);
+        } catch {
+          fail("rejected");
+        }
+      },
+      onClose: () => fail("rejected"),
+    },
   );
-  const serverModulus = normalizeHex(await socket.peerModulus());
+  const serverModulus = normalizeHex(await modulusWithin(socket));
+  if (!serverModulus) {
+    fail("rejected");
+    throw new TvError("rejected");
+  }
   const codeShown = answer();
   if (!failed) socket.write(pairingMessage(block(10, text(1, "atvremote"), text(2, phoneName))));
   await codeShown;
@@ -150,6 +176,7 @@ export async function pair(connect: Connect, host: string, identity: Identity, p
       await accepted;
       failed = new TvError("rejected");
       socket.close();
+      return serverModulus;
     },
     cancel() {
       failed ??= new TvError("rejected");
@@ -254,36 +281,50 @@ export async function openRemote(
     }
   };
 
-  // Nothing is answered before the TV has proved to be the paired one.
-  let trust = () => {};
-  const trusted = new Promise<void>((resolve) => {
-    trust = resolve;
-  });
+  // No saved key, no session: a record from before the key was saved at pairing must pair
+  // again instead of trusting whichever device answers first.
+  if (!target.modulus) throw new TvError("changed");
+
+  // Nothing is answered before the TV has proved to be the paired one. Bytes arriving before
+  // that proof are queued up to a cap and do not reset the silence timer: only the paired TV
+  // keeps the line alive.
+  let trusted = false;
+  let queued = 0;
+  const waiting: Uint8Array[] = [];
+  const deliver = (bytes: Uint8Array) => {
+    try {
+      read(bytes).forEach(handle);
+    } catch {
+      end("rejected");
+    }
+  };
   socket = await connect(
     { host: target.host, port: REMOTE_PORT, identity: target.identity },
     {
       onData: (bytes) => {
+        if (ended) return;
+        if (!trusted) {
+          queued += bytes.length;
+          if (queued > MAX_FRAME) return end("rejected");
+          waiting.push(bytes);
+          return;
+        }
         listen();
-        trusted.then(() => {
-          if (!ended) read(bytes).forEach(handle);
-        });
+        deliver(bytes);
       },
       onClose: () => end("rejected"),
     },
   );
+  // Bounds the wait for the certificate proof and the first report together.
   listen();
-  let modulus = "";
-  try {
-    modulus = normalizeHex(await socket.peerModulus());
-  } catch {
-    end("rejected");
-    throw new TvError("rejected");
-  }
-  if (!modulus || (target.modulus && target.modulus !== modulus)) {
+  const modulus = normalizeHex(await modulusWithin(socket));
+  if (!modulus || target.modulus !== modulus) {
     end("changed");
     throw new TvError("changed");
   }
-  trust();
+  trusted = true;
+  listen();
+  for (const bytes of waiting.splice(0)) deliver(bytes);
   await ready;
 
   return {
