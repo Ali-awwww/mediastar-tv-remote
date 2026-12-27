@@ -21,6 +21,8 @@ import { COMPANION_PORT } from "@/lib/tv/companion";
 import { canConnect, discoverDevices, identity, pairCompanion } from "@/lib/tv/device";
 import { CAPABILITY_LABEL, type DeviceKind, type FoundDevice, isScreen } from "@/lib/tv/devices";
 import { cleanCode, parseAddress } from "@/lib/tv/input";
+import { parsePairLink } from "@/lib/tv/pairLink";
+import { ScanCode } from "./ScanCode";
 import { autoChoice, type FoundTv } from "@/lib/tv/nearby";
 import { remote, useTv } from "@/lib/tv/remote";
 import { type Failure, type Pairing, TvError } from "@/lib/tv/session";
@@ -177,7 +179,7 @@ export function PairScreen({ onPaired, header, again, companionLink }: PairProps
         contentContainerStyle={{ ...readable, flexGrow: 1, paddingBottom: insets.bottom + space.margin }}
       >
         {step.at === "choose" ? (
-          <Choose onChoose={ask} onCompanion={(device) => setStep({ at: "companion", device })} header={header} />
+          <Choose onChoose={ask} onCompanion={(device, code) => setStep({ at: "companion", device, code })} header={header} />
         ) : (
           <View className="flex-1 gap-margin px-margin" style={{ paddingTop: header ? space.group : insets.top + space.pause }}>
             {step.at === "companion" ? (
@@ -239,7 +241,7 @@ function Message({ title, body, children }: { title: string; body: string; child
   );
 }
 
-function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void; onCompanion: (device: FoundDevice) => void; header?: boolean }) {
+function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void; onCompanion: (device: FoundDevice, code?: string) => void; header?: boolean }) {
   const colors = useThemeColors();
   const [found, setFound] = useState<FoundDevice[]>([]);
   const [searching, setSearching] = useState(true);
@@ -251,6 +253,9 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
   const [invalid, setInvalid] = useState(false);
   const [showOthers, setShowOthers] = useState(false);
   const [note, setNote] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [typingCode, setTypingCode] = useState(false);
+  const [typedCode, setTypedCode] = useState("");
 
   const screens = found.filter(isScreen);
   const others = found.filter((device) => !isScreen(device));
@@ -282,6 +287,25 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
     const host = parseAddress(address);
     setInvalid(!host);
     if (host) onChoose({ name: TV_NAME, host });
+  };
+
+  const companions = screens.filter((device) => device.capability === "companion");
+  const pairWithCode = (code: string) => {
+    if (companions.length === 1) return onCompanion(companions[0], code);
+    setNote(
+      companions.length
+        ? "وجدنا أكثر من شاشة عليها التطبيق. اختر شاشتك من القائمة ثم اكتب رمزها."
+        : "لم نجد شاشة عليها التطبيق بعد. افتح التطبيق على الشاشة واختر «شاشة» حتى يظهر الرمز، وتأكد أنها والهاتف على شبكة الواي فاي نفسها — لا يهم اختلاف النطاق 2.4 و5. إن عزل الراوتر الأجهزة عن بعضها فلن يصل أي تطبيق، وعطّل عزل العملاء (AP isolation) من إعداداته.",
+    );
+  };
+  const scanned = (raw: string) => {
+    setScanning(false);
+    const link = parsePairLink(raw);
+    if (!link) return setNote("هذا الرمز ليس رمز اتصال شاشتنا. امسح الرمز الظاهر على الشاشة نفسها.");
+    onCompanion(
+      { host: link.host, name: "شاشة ميديا ستار", kind: "tv", capability: "companion", port: link.port },
+      link.code,
+    );
   };
 
   const tap = (device: FoundDevice) => {
@@ -359,7 +383,7 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
                     ? `انتهى البحث: وجدنا ${screens.length} شاشة. اختر شاشتك من القائمة.`
                     : screens.length
                       ? `انتهى البحث: وجدنا ${screens.length} شاشة تستقبل الوسائط، ولا واحدة تقبل أزرار ريموت مباشرة. الحل: ثبّت هذا التطبيق على الشاشة وافتحه واختر «شاشة».`
-                      : "انتهى البحث ولم نجد أي شاشة. تأكد أن الشاشة تعمل وأنها والهاتف على شبكة الواي فاي نفسها، ثم أعد البحث."}
+                      : "انتهى البحث ولم نجد أي شاشة. تأكد أن الشاشة تعمل وأنها والهاتف على شبكة الواي فاي نفسها (اختلاف 2.4 و5 لا يمنعنا)، ثم أعد البحث أو امسح رمز الشاشة. إن عزل الراوتر الأجهزة عن بعضها (AP isolation) فلن يظهر شيء حتى يُعطَّل العزل."}
                 </Text>
               )
             ) : (
@@ -375,6 +399,40 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
           <Button className="min-h-[52px]" onPress={() => setRound(round + 1)}>
             إعادة البحث
           </Button>
+        ) : null}
+
+        {canConnect ? (
+          <View className="gap-item">
+            <Button className="min-h-[52px]" onPress={() => setScanning(!scanning)}>
+              {scanning ? "إغلاق الكاميرا" : "امسح رمز الشاشة"}
+            </Button>
+            {scanning ? <ScanCode onScan={scanned} /> : null}
+            <Button variant="tinted" className="min-h-[52px]" onPress={() => setTypingCode(!typingCode)}>
+              {typingCode ? "إخفاء كتابة الرمز" : "اكتب رمز الشاشة"}
+            </Button>
+            {typingCode ? (
+              <View className="gap-item">
+                <Text className="text-[15px] leading-6 text-muted-foreground">
+                  الرمز ستة أرقام يعرضها التطبيق على الشاشة. نبحث عنها مباشرة في الشبكة، فلا يهم أن تكون
+                  الشاشة على 2.4 والهاتف على 5.
+                </Text>
+                <Input
+                  accessibilityLabel="رمز الشاشة"
+                  value={typedCode}
+                  onChangeText={(value) => {
+                    const next = value.replace(/[^0-9]/g, "").slice(0, 6);
+                    setTypedCode(next);
+                    if (next.length === 6) pairWithCode(next);
+                  }}
+                  placeholder="------"
+                  keyboardType="number-pad"
+                  autoCorrect={false}
+                  className="min-h-[64px] text-2xl"
+                  style={{ direction: "ltr", textAlign: "center" }}
+                />
+              </View>
+            ) : null}
+          </View>
         ) : null}
 
         {note ? (

@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useRef, useState } from "react";
-import { Linking, Pressable, ScrollView, View } from "react-native";
+import { Linking, Pressable, ScrollView, Share, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "@/components/ui/Button";
@@ -10,6 +10,7 @@ import { setMode } from "@/lib/mode";
 import { space } from "@/lib/theme";
 import { ACTED_KEYS, COMPANION_PORT, KEY_LABEL } from "@/lib/tv/companion";
 import { canConnect, ownAddress, phoneName, randomCode, startScreen } from "@/lib/tv/device";
+import { pairLink as httpsPairLink } from "@/lib/tv/pairLink";
 import type { KeyName } from "@/lib/tv/session";
 
 import { QrCode } from "./QrCode";
@@ -121,9 +122,9 @@ export function ScreenMode() {
     setNote("أُلغي ربط كل الهواتف. اكتب الرمز الجديد في الهاتف لربطه من جديد.");
   };
 
-  const pairLink = address
-    ? `mediastarremote://pair?host=${address}&port=${COMPANION_PORT}&code=${code}`
-    : SHOWCASE_URL;
+  // https, not the app scheme: a custom-scheme link is dead text in WhatsApp. The page
+  // opens this app on the phone and falls back to install + code instructions.
+  const pairLink = address ? httpsPairLink({ host: address, port: COMPANION_PORT, code }) : SHOWCASE_URL;
 
   return (
     <ScrollView
@@ -167,6 +168,21 @@ export function ScreenMode() {
         <Text className="text-center text-[13px] leading-5 text-muted-foreground">
           أو امسح الرمز بكاميرا الهاتف لربطه مباشرة.
         </Text>
+        <Text selectable className="text-center text-[13px] leading-5 text-muted-foreground" style={{ direction: "ltr" }}>
+          {pairLink}
+        </Text>
+        <Button
+          variant="tinted"
+          className="min-h-[52px]"
+          onPress={() =>
+            void Share.share({
+              message: `اربط هاتفك بهذه الشاشة من هنا: ${pairLink}`,
+              url: pairLink,
+            }).catch(() => {})
+          }
+        >
+          مشاركة رابط الاتصال
+        </Button>
       </View>
 
       {lastKey ? (
