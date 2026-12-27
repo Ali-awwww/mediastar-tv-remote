@@ -3,7 +3,9 @@ import { useState } from "react";
 import { KeyboardAvoidingView, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SendToTv } from "@/components/remote/SendToTv";
 import { ShowcaseButtons } from "@/components/ShowcaseButtons";
+import { setMode } from "@/lib/mode";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Text } from "@/components/ui/Text";
@@ -90,6 +92,13 @@ export default function SettingsScreen() {
             حذف الشاشة من التطبيق
           </Button>
         )}
+        <View className="gap-item">
+          <Text className="text-[15px] text-muted-foreground">وضع هذا الجهاز</Text>
+          <Button variant="tinted" className="min-h-[52px]" onPress={() => { setMode("screen"); router.dismissTo("/"); }}>
+            هذا الجهاز هو الشاشة
+          </Button>
+        </View>
+        <SendToTv />
         <ShowcaseButtons />
       </ScrollView>
     </KeyboardAvoidingView>
