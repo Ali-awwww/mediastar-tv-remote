@@ -55,6 +55,7 @@ export function ScreenMode() {
   const [announced, setAnnounced] = useState("");
   const [address, setAddress] = useState("");
   const [clients, setClients] = useState(0);
+  const [listening, setListening] = useState<boolean | null>(null);
   const [lastKey, setLastKey] = useState("");
   const [note, setNote] = useState("");
   const [typed, setTyped] = useState("");
@@ -124,6 +125,7 @@ export function ScreenMode() {
       },
     });
     screen.published.then(setAnnounced).catch(() => setAnnounced(""));
+    void screen.listening.then(setListening);
     return () => screen.stop();
     // Tokens are read at start; new pairings join the running server by themselves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -162,6 +164,8 @@ export function ScreenMode() {
         <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-muted-foreground">
           {!canConnect
             ? "هذه النسخة لا تستطيع فتح الاتصال. ثبّت النسخة الأحدث على الشاشة."
+            : listening === false
+              ? "تعذّر فتح باب الاتصال على هذه الشاشة، فلن يصل الهاتف. أغلق التطبيق وافتحه من جديد، وإن بقيت الرسالة حدّث التطبيق على الشاشة."
             : clients
               ? `الهاتف متصل الآن (${clients}). أزرار الريموت تصل إلى هنا.`
               : "بانتظار الهاتف. افتح التطبيق فيه، واختر هذه الشاشة، واكتب الرمز."}

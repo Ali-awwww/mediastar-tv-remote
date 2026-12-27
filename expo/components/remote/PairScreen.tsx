@@ -18,7 +18,7 @@ import { symbolProps } from "@/lib/symbols";
 import { fonts, space, useThemeColors } from "@/lib/theme";
 import type { Tv } from "@/lib/tv/controller";
 import { COMPANION_PORT } from "@/lib/tv/companion";
-import { canConnect, discoverDevices, identity, pairCompanion } from "@/lib/tv/device";
+import { canConnect, discoverDevices, identity, pairCompanion, pairCompanionByCode } from "@/lib/tv/device";
 import { CAPABILITY_LABEL, type DeviceKind, type FoundDevice, isScreen } from "@/lib/tv/devices";
 import { cleanCode, parseAddress } from "@/lib/tv/input";
 import { parsePairLink } from "@/lib/tv/pairLink";
@@ -139,12 +139,25 @@ export function PairScreen({ onPaired, header, again, companionLink }: PairProps
 
   const askCompanion = async (device: FoundDevice, code: string) => {
     const port = device.port ?? COMPANION_PORT;
-    const pairedWith = await pairCompanion(device.host, port, code);
+    // A known host first (QR, discovery). If it does not answer — stale address, or the
+    // phone's VPN swallowed the direct route — the code itself searches the network:
+    // every screen running this app is asked, and the code picks its own.
+    let host = device.host;
+    let pairedWith: { token: string; name: string };
+    try {
+      if (!host) throw new TvError("unreachable");
+      pairedWith = await pairCompanion(host, port, code);
+    } catch (error) {
+      if (error instanceof TvError && error.reason === "wrong-code") throw error;
+      const found = await pairCompanionByCode(code);
+      host = found.host;
+      pairedWith = found;
+    }
     success();
     paired.current = true;
     await remote.use({
       name: pairedWith.name || device.name,
-      host: device.host,
+      host,
       service: device.service ?? device.name,
       kind: "companion",
       port,
@@ -305,14 +318,15 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
   };
 
   const companions = screens.filter((device) => device.capability === "companion");
-  const pairWithCode = (code: string) => {
-    if (companions.length === 1) return onCompanion(companions[0], code);
-    setNote(
-      companions.length
-        ? "وجدنا أكثر من شاشة عليها التطبيق. اختر شاشتك من القائمة ثم اكتب رمزها."
-        : "لم نجد شاشة عليها التطبيق بعد. افتح التطبيق على الشاشة حتى يظهر الرمز وحده، وتأكد أنها والهاتف على شبكة الواي فاي نفسها — لا يهم اختلاف النطاق 2.4 و5. إن عزل الراوتر الأجهزة عن بعضها فلن يصل أي تطبيق، وعطّل عزل العملاء (AP isolation) من إعداداته.",
+  // The code alone is enough: it searches the network itself and picks its screen,
+  // whether discovery saw it or not, and however many screens there are.
+  const pairWithCode = (code: string) =>
+    onCompanion(
+      companions.length === 1
+        ? companions[0]
+        : { host: "", name: "شاشة ميديا ستار", kind: "tv", capability: "companion", port: COMPANION_PORT },
+      code,
     );
-  };
   const scanned = (raw: string) => {
     setScanning(false);
     const link = parsePairLink(raw);
@@ -612,7 +626,7 @@ function CompanionCode({ device, initial, onPair, onCancel }: CompanionCodeProps
       setError(
         failure instanceof TvError && failure.reason === "wrong-code"
           ? "الرمز غير صحيح. راجعه كما يظهر على الشاشة وصحّحه."
-          : "لم نصل إلى الشاشة. تأكد أن التطبيق مفتوح عليها وأنها على شبكة الواي فاي نفسها.",
+          : "لم نصل إلى الشاشة. تأكد أن التطبيق مفتوح عليها وأنها والهاتف على شبكة الواي فاي نفسها، وأن VPN الهاتف مطفأ أو يسمح بالشبكة المحلية — فهو يحجب الشاشة. وإن عزل الراوتر الأجهزة (AP isolation) عطّل العزل.",
       );
     }
   };
@@ -656,7 +670,12 @@ function CompanionCode({ device, initial, onPair, onCancel }: CompanionCodeProps
           {error}
         </Text>
       ) : null}
-      {busy ? <ActivityIndicator /> : null}
+      {busy ? (
+        <View className="flex-row items-center gap-item">
+          <ActivityIndicator />
+          <Text className="text-[15px] leading-6 text-muted-foreground">نبحث عن شاشتك في الشبكة ونربطها بالرمز…</Text>
+        </View>
+      ) : null}
       <Button variant="tinted" className="min-h-[52px]" onPress={onCancel}>
         إلغاء
       </Button>
