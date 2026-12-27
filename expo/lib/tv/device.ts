@@ -37,7 +37,7 @@ import {
   SSDP_SEARCH,
   SWEEP_PORTS,
 } from "./devices";
-import { type FoundTv, mergeFound, neighbours, sweep } from "./nearby";
+import { companionCandidates, type FoundTv, mergeFound, neighbours, sweep } from "./nearby";
 import { CHUNK_BYTES, fromBase64, mimeFor, partName, safeFileName, toBase64 } from "./share";
 import { type Connect, type Failure, type KeyName, REMOTE_PORT, type Remote, TvError } from "./session";
 
@@ -603,6 +603,40 @@ export async function pairCompanion(
   });
 }
 
+/**
+ * Pairs by the typed code alone, with no host known: every candidate address is asked
+ * unicast whether this app runs there as a screen, and each screen that proves itself is
+ * offered the code — the right code picks its screen even among several, and a wrong one
+ * simply moves on. This is what the code box always promised ("we search for it
+ * directly"); before, it silently depended on discovery having found exactly one screen,
+ * so a screen discovery missed (bands, multicast, a VPN address on the phone) could
+ * never be paired by code. A VPN that captures LAN traffic still blocks every address;
+ * the caller says so honestly.
+ */
+export async function pairCompanionByCode(
+  code: string,
+): Promise<{ host: string; token: string; name: string }> {
+  const own = Network ? await Network.getIpAddressAsync().catch(() => "") : "";
+  const waiting = companionCandidates(own);
+  let found: { host: string; token: string; name: string } | null = null;
+  let wrongCode = false;
+  const work = async () => {
+    for (let host = waiting.shift(); host && !found; host = waiting.shift()) {
+      if (!(await probeCompanion(host))) continue;
+      try {
+        const paired = await pairCompanion(host, COMPANION_PORT, code);
+        found = { host, token: paired.token, name: paired.name };
+        return;
+      } catch (error) {
+        if (error instanceof TvError && error.reason === "wrong-code") wrongCode = true;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: PORT_AT_ONCE }, work));
+  if (found) return found;
+  throw new TvError(wrongCode ? "wrong-code" : "unreachable");
+}
+
 /** Opens the key line to a paired companion screen. Resolves once it accepts the secret. */
 export async function openCompanion(tv: Tv): Promise<Remote> {
   if (!tv.token) throw new TvError("changed");
@@ -678,7 +712,7 @@ export function startScreen(options: {
   code: string;
   tokens: string[];
   events: ScreenEvents;
-}): { stop(): void; published: Promise<string> } {
+}): { stop(): void; published: Promise<string>; listening: Promise<boolean> } {
   const { name, code, events } = options;
   const tokens = new Set(options.tokens);
   const clients = new Set<object>();
@@ -804,7 +838,20 @@ export function startScreen(options: {
         });
       })
     : null;
-  server?.on("error", () => {});
+  // A screen that shows its code while its server never listened is a dead end the
+  // phone can only report as "unreachable" — so listening is reported, never swallowed.
+  const listening = new Promise<boolean>((resolve) => {
+    if (!server) return resolve(false);
+    const timer = setTimeout(() => resolve(false), 3000);
+    server.on("listening", () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+    server.on("error", () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
   server?.listen({ port: COMPANION_PORT, host: "0.0.0.0", reuseAddress: true });
 
   // Announce under the long type first; where DNS-SD refuses >15 characters, the short form.
@@ -833,6 +880,7 @@ export function startScreen(options: {
 
   return {
     published,
+    listening,
     stop() {
       if (stopped) return;
       stopped = true;

@@ -5,7 +5,7 @@ import tls from "node:tls";
 import { createController, type Deps, type Tv } from "./controller";
 import { certificatePem, createIdentity, keyPemForAndroid, modulusOf } from "./identity";
 import { cleanCode, parseAddress } from "./input";
-import { autoChoice, mergeFound, neighbours, sweep } from "./nearby";
+import { autoChoice, companionCandidates, mergeFound, neighbours, sweep } from "./nearby";
 import { type Connect, PAIRING_PORT, secretFor, TvError } from "./session";
 import { block, concat, createReader, decode, type Fields, frame, getInt, getMessage, getText, int, text } from "./wire";
 
@@ -350,4 +350,17 @@ test("asks only the addresses of a private home network", async () => {
   let asked = 0;
   await sweep(home, async () => (asked++, false), () => true);
   expect(asked).toBe(0);
+});
+
+test("the typed code searches beyond a VPN address on the phone", () => {
+  // A VPN hands the phone 10.2.0.x: its own /24 holds no screen, so the common home
+  // subnets must still be asked, own network first, without duplicates.
+  const fromVpn = companionCandidates("10.2.0.2");
+  expect(fromVpn).toContain("192.168.1.100");
+  expect(fromVpn).not.toContain("10.2.0.2");
+  expect(new Set(fromVpn).size).toBe(fromVpn.length);
+  const home = companionCandidates("192.168.1.105");
+  expect(home[0]).toBe("192.168.1.1");
+  expect(home.filter((host) => host.startsWith("192.168.1."))).toHaveLength(253);
+  expect(companionCandidates("")).toContain("192.168.1.100");
 });

@@ -43,3 +43,20 @@ export async function sweep(
   await Promise.all(Array.from({ length: AT_ONCE }, work));
   return open;
 }
+
+/** Subnets home routers commonly hand out, for when the phone's own address is a VPN
+ * tunnel (10.2.0.x and the like) and its /24 contains no screen at all. */
+const COMMON_SUBNETS = ["192.168.1", "192.168.0", "192.168.2", "192.168.100", "10.0.0", "172.16.0"];
+
+/**
+ * Every address worth asking for a companion screen, own network first: the typed code
+ * must find its screen by itself, not depend on discovery having seen it already.
+ */
+export function companionCandidates(own: string): string[] {
+  const mine = neighbours(own);
+  const ownSubnet = own.slice(0, own.lastIndexOf("."));
+  const rest = COMMON_SUBNETS.filter((subnet) => subnet !== ownSubnet).flatMap((subnet) =>
+    Array.from({ length: 254 }, (_, index) => `${subnet}.${index + 1}`),
+  );
+  return [...mine, ...rest.filter((host) => host !== own)];
+}
