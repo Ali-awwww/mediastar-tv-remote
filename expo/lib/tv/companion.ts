@@ -7,6 +7,7 @@
 // no accessibility service is shipped. The labels below say exactly that.
 
 import { Key, type KeyName } from "./session";
+import { CHUNK_BYTES, fromBase64, safeFileName, validOffer } from "./share";
 
 /** Port the screen side listens on; announced in its mDNS record. */
 export const COMPANION_PORT = 17466;
@@ -21,7 +22,15 @@ export type CompanionMessage =
   | { t: "paired"; token: string; name: string }
   | { t: "ok"; name: string }
   | { t: "error"; reason: "wrong-code" | "unpaired" }
-  | { t: "pong" };
+  | { t: "pong" }
+  // File sharing from a paired phone: offer, chunks the screen confirms one by one,
+  // then saved. The ack offset is where a resumed transfer continues.
+  | { t: "file-offer"; id: string; name: string; size: number; mime: string }
+  | { t: "file-chunk"; id: string; offset: number; data: string }
+  | { t: "file-done"; id: string }
+  | { t: "file-ack"; id: string; received: number }
+  | { t: "file-saved"; id: string; name: string }
+  | { t: "file-error"; id: string; reason: string };
 
 export const encodeMessage = (message: CompanionMessage) => `${JSON.stringify(message)}\n`;
 
@@ -30,7 +39,7 @@ const text = (value: unknown, limit: number) => (typeof value === "string" ? val
 
 /** One line from the wire as a message, or null for anything malformed or oversized. */
 export function parseMessage(line: string): CompanionMessage | null {
-  if (!line || line.length > 4096) return null;
+  if (!line || line.length > 200_000) return null;
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(line) as Record<string, unknown>;
@@ -58,6 +67,41 @@ export function parseMessage(line: string): CompanionMessage | null {
       return raw.reason === "wrong-code" || raw.reason === "unpaired" ? { t: "error", reason: raw.reason } : null;
     case "pong":
       return { t: "pong" };
+    case "file-offer": {
+      const offer = {
+        t: "file-offer" as const,
+        id: text(raw.id, 40),
+        name: safeFileName(text(raw.name, 200)),
+        size: typeof raw.size === "number" ? raw.size : -1,
+        mime: text(raw.mime, 100) || "application/octet-stream",
+      };
+      return validOffer(offer) ? offer : null;
+    }
+    case "file-chunk": {
+      const data = typeof raw.data === "string" ? raw.data : "";
+      const bytes = data ? fromBase64(data) : null;
+      return text(raw.id, 40) &&
+        typeof raw.offset === "number" &&
+        Number.isSafeInteger(raw.offset) &&
+        raw.offset >= 0 &&
+        bytes &&
+        bytes.length > 0 &&
+        bytes.length <= CHUNK_BYTES
+        ? { t: "file-chunk", id: text(raw.id, 40), offset: raw.offset, data }
+        : null;
+    }
+    case "file-done":
+      return text(raw.id, 40) ? { t: "file-done", id: text(raw.id, 40) } : null;
+    case "file-ack":
+      return text(raw.id, 40) && typeof raw.received === "number" && raw.received >= 0
+        ? { t: "file-ack", id: text(raw.id, 40), received: raw.received }
+        : null;
+    case "file-saved":
+      return text(raw.id, 40)
+        ? { t: "file-saved", id: text(raw.id, 40), name: safeFileName(text(raw.name, 200)) }
+        : null;
+    case "file-error":
+      return { t: "file-error", id: text(raw.id, 40), reason: text(raw.reason, 200) };
     default:
       return null;
   }
@@ -68,7 +112,7 @@ export function createLineReader(onMessage: (message: CompanionMessage) => void)
   let buffer = "";
   return (chunk: string) => {
     buffer += chunk;
-    if (buffer.length > 65_536) buffer = "";
+    if (buffer.length > 400_000) buffer = "";
     let at = buffer.indexOf("\n");
     while (at >= 0) {
       const line = buffer.slice(0, at);

@@ -1,5 +1,6 @@
 import { requireOptionalNativeModule } from "expo";
 import type * as CryptoModule from "expo-crypto";
+import type * as FileSystemModule from "expo-file-system";
 import type * as NetworkModule from "expo-network";
 import type * as SecureStoreModule from "expo-secure-store";
 import { Platform, TurboModuleRegistry } from "react-native";
@@ -37,6 +38,7 @@ import {
   SWEEP_PORTS,
 } from "./devices";
 import { type FoundTv, mergeFound, neighbours, sweep } from "./nearby";
+import { CHUNK_BYTES, fromBase64, mimeFor, partName, safeFileName, toBase64 } from "./share";
 import { type Connect, type Failure, type KeyName, REMOTE_PORT, type Remote, TvError } from "./session";
 
 // A build made before these packages were added has no native side for them, and a plain import would close the app.
@@ -50,6 +52,9 @@ const SecureStore: typeof SecureStoreModule | null = requireOptionalNativeModule
   : null;
 const Crypto: typeof CryptoModule | null = requireOptionalNativeModule("ExpoCrypto") ? require("expo-crypto") : null;
 const Network: typeof NetworkModule | null = requireOptionalNativeModule("ExpoNetwork") ? require("expo-network") : null;
+const FileSystem: typeof FileSystemModule | null = requireOptionalNativeModule("FileSystem")
+  ? require("expo-file-system")
+  : null;
 
 export const canConnect = Boolean(Tcp && SecureStore && Crypto);
 
@@ -659,6 +664,8 @@ export type ScreenEvents = {
   onText(text: string): void;
   /** How many paired phones are connected right now. */
   onClients(count: number): void;
+  /** A file arriving from a paired phone: progress, then saved with where it landed. */
+  onFile?(file: { name: string; size: number; received: number; savedUri?: string; mime: string }): void;
 };
 
 /**
@@ -680,6 +687,15 @@ export function startScreen(options: {
   const server = Tcp
     ? Tcp.createServer((socket) => {
         let authed = false;
+        let incoming: {
+          id: string;
+          name: string;
+          size: number;
+          mime: string;
+          received: number;
+          part: InstanceType<typeof FileSystemModule.File>;
+          handle: ReturnType<InstanceType<typeof FileSystemModule.File>["open"]>;
+        } | null = null;
         const read = createLineReader((message) => {
           const send = (reply: CompanionMessage) => {
             try {
@@ -708,7 +724,73 @@ export function startScreen(options: {
             }
             return;
           }
-          if (message.t === "key") events.onKey(message.key);
+          if (message.t === "file-offer" && FileSystem) {
+            try {
+              const dir = new FileSystem.Directory(FileSystem.Paths.document, "shared");
+              if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
+              const part = new FileSystem.File(dir, partName(message.name, message.size));
+              let received = part.exists ? (part.size ?? 0) : 0;
+              if (received > message.size) {
+                part.delete();
+                received = 0;
+              }
+              if (!part.exists) part.create();
+              incoming?.handle.close();
+              incoming = {
+                id: message.id,
+                name: message.name,
+                size: message.size,
+                mime: message.mime,
+                received,
+                part,
+                handle: part.open(FileSystem.FileMode.Append),
+              };
+              events.onFile?.({ name: message.name, size: message.size, received, mime: message.mime });
+              send({ t: "file-ack", id: message.id, received });
+            } catch {
+              send({ t: "file-error", id: message.id, reason: "storage" });
+            }
+          } else if (message.t === "file-chunk" && incoming && message.id === incoming.id) {
+            if (message.offset !== incoming.received) {
+              send({ t: "file-ack", id: incoming.id, received: incoming.received });
+            } else {
+              const bytes = fromBase64(message.data);
+              if (bytes) {
+                incoming.handle.writeBytesSync(bytes);
+                incoming.received += bytes.length;
+                events.onFile?.({
+                  name: incoming.name,
+                  size: incoming.size,
+                  received: incoming.received,
+                  mime: incoming.mime,
+                });
+              }
+              send({ t: "file-ack", id: incoming.id, received: incoming.received });
+            }
+          } else if (message.t === "file-done" && incoming && message.id === incoming.id && FileSystem) {
+            const done = incoming;
+            incoming = null;
+            done.handle.close();
+            if (done.received !== done.size) {
+              send({ t: "file-error", id: done.id, reason: "incomplete" });
+            } else {
+              const dir = new FileSystem.Directory(FileSystem.Paths.document, "shared");
+              const final = new FileSystem.File(dir, safeFileName(done.name));
+              void done.part
+                .move(final, { overwrite: true })
+                .then(() => {
+                  events.onFile?.({
+                    name: done.name,
+                    size: done.size,
+                    received: done.received,
+                    savedUri: final.uri,
+                    mime: done.mime,
+                  });
+                  send({ t: "file-saved", id: done.id, name: done.name });
+                })
+                .catch(() => send({ t: "file-error", id: done.id, reason: "storage" }));
+            }
+          } else if (message.t === "key") events.onKey(message.key);
           else if (message.t === "open") events.onOpen(message.url);
           else if (message.t === "text") events.onText(message.text);
           else if (message.t === "ping") send({ t: "pong" });
@@ -767,4 +849,105 @@ export function startScreen(options: {
         .finally(() => zeroconf?.removeDeviceListeners());
     },
   };
+}
+
+// ---- Sharing files to the paired screen
+
+export type PickedFile = { name: string; size: number; mime: string; uri: string };
+
+export const canShareFiles = Boolean(FileSystem);
+
+/** The system picker: APKs, photos, videos, anything. Empty when cancelled. */
+export async function pickFiles(): Promise<PickedFile[]> {
+  if (!FileSystem) return [];
+  const result = await FileSystem.File.pickFileAsync({ multipleFiles: true, mimeTypes: "*/*" });
+  if (result.canceled) return [];
+  return result.result.map((file) => ({
+    name: safeFileName(file.name),
+    size: file.size ?? 0,
+    mime: mimeFor(file.name),
+    uri: file.uri,
+  }));
+}
+
+/** Opens a received file on the screen; an APK opens Android's installer for confirmation. */
+export async function openReceivedFile(uri: string, mime: string): Promise<boolean> {
+  if (!FileSystem) return false;
+  try {
+    await new FileSystem.File(uri).preview({ mimeType: mime });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ACK_LIMIT = 60_000;
+
+/**
+ * Sends one file to the paired screen over its companion line. Every chunk waits for the
+ * screen's confirmed offset, so progress is what truly landed; sending the same file again
+ * after a cut resumes from the part the screen kept. Resolves with the saved name.
+ */
+export async function sendFile(
+  tv: Tv,
+  picked: PickedFile,
+  onProgress: (received: number) => void,
+  cancelled: () => boolean,
+): Promise<string> {
+  if (!FileSystem || !tv.token) throw new TvError("unavailable");
+  const id = `f${Date.now().toString(36)}`;
+  let waiter: ((message: CompanionMessage) => void) | null = null;
+  const line = await companionLine(tv.host, tv.port ?? COMPANION_PORT, (message) => waiter?.(message));
+  const next = (want: (message: CompanionMessage) => boolean) =>
+    new Promise<CompanionMessage>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new TvError("unreachable")), ACK_LIMIT);
+      waiter = (message) => {
+        if (message.t === "file-error") {
+          clearTimeout(timer);
+          reject(new TvError("rejected"));
+        } else if (want(message)) {
+          clearTimeout(timer);
+          resolve(message);
+        }
+      };
+    });
+  try {
+    const hello = next((message) => message.t === "ok");
+    line.send({ t: "hello", token: tv.token, name: phoneName });
+    await hello;
+    const offered = next((message) => message.t === "file-ack");
+    line.send({ t: "file-offer", id, name: picked.name, size: picked.size, mime: picked.mime });
+    const first = await offered;
+    let offset = first.t === "file-ack" ? first.received : 0;
+    onProgress(offset);
+    const handle = new FileSystem.File(picked.uri).open(FileSystem.FileMode.ReadOnly);
+    try {
+      handle.offset = offset;
+      while (offset < picked.size) {
+        if (cancelled()) throw new TvError("rejected");
+        const bytes = await handle.readBytes(Math.min(CHUNK_BYTES, picked.size - offset));
+        if (!bytes.length) throw new TvError("rejected");
+        const acked = next((message) => message.t === "file-ack");
+        line.send({ t: "file-chunk", id, offset, data: toBase64(bytes) });
+        const ack = await acked;
+        const received = ack.t === "file-ack" ? ack.received : offset;
+        if (received <= offset) {
+          // The screen is behind us (a lost chunk): rewind to what it truly holds.
+          offset = received;
+          handle.offset = offset;
+        } else {
+          offset = received;
+        }
+        onProgress(offset);
+      }
+    } finally {
+      handle.close();
+    }
+    const saved = next((message) => message.t === "file-saved");
+    line.send({ t: "file-done", id });
+    const done = await saved;
+    return done.t === "file-saved" ? done.name : picked.name;
+  } finally {
+    line.close();
+  }
 }
