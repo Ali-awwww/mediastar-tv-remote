@@ -26,6 +26,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           ./node_modules/.bin/tsc --noEmit
+          bun test lib/tv
       - name: Prepare stable signing key
         env:
           KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
@@ -88,7 +89,8 @@ jobs:
             gh release upload "$TAG" mediastar-remote.apk --clobber
           else
             gh release create "$TAG" mediastar-remote.apk --title "ريموت ميديا ستار $TAG" --notes "## ما الجديد
-          - أول إصدار: ريموت عربي لشاشة ميديا ستار، ربط تلقائي مع الشاشة في شبكة البيت، تحكم وكتابة من الهاتف وإعدادات.
-          - لم يُجرَّب على شاشة حقيقية بعد؛ هاتفك وشاشتك الحكم.
+          - حجم أصغر بكثير: معماريتا الهواتف فقط، وضغط المكتبات، وحذف مكتبات غير مستخدمة.
+          - اكتشاف أوسع: الشاشات أولاً (Android TV وDLNA وChromecast وAirPlay)، وأجهزة أخرى على الشبكة في قسم مطوي، كلٌّ بشارة قدرة صريحة.
+          - الربط ثابت: بعد الإقران مرة واحدة تظهر الشاشة وتتصل تلقائياً على نفس الشبكة، ومفتاحها يُحفظ عند الإقران.
           - الموقع محدّث: https://apps-showcase.pages.dev"
           fi
