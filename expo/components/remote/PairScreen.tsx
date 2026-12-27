@@ -2,7 +2,7 @@ import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { SymbolView } from "expo-symbols";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Button } from "@/components/ui/Button";
@@ -11,10 +11,13 @@ import { Text } from "@/components/ui/Text";
 import { success } from "@/lib/haptics";
 import { readable } from "@/lib/layout";
 import { keyboardScrollProps } from "@/lib/motion";
+import type { SFSymbol } from "expo-symbols";
+
 import { symbolProps } from "@/lib/symbols";
 import { fonts, space, useThemeColors } from "@/lib/theme";
 import type { Tv } from "@/lib/tv/controller";
-import { canConnect, discover, identity } from "@/lib/tv/device";
+import { canConnect, discoverDevices, identity } from "@/lib/tv/device";
+import { CAPABILITY_LABEL, type DeviceKind, type FoundDevice, isScreen } from "@/lib/tv/devices";
 import { cleanCode, parseAddress } from "@/lib/tv/input";
 import { autoChoice, type FoundTv } from "@/lib/tv/nearby";
 import { remote, useTv } from "@/lib/tv/remote";
@@ -26,6 +29,20 @@ const SETTLE = 2000;
 const TV_NAME = "شاشة ميديا ستار";
 
 const toTv = ({ host, service }: FoundTv): Tv => ({ name: service ?? TV_NAME, host, service });
+
+const KIND_ICON: Record<DeviceKind, SFSymbol> = {
+  tv: "tv",
+  cast: "tv",
+  media: "play.circle",
+  printer: "printer",
+  router: "wifi",
+  computer: "iphone",
+  phone: "iphone",
+  storage: "folder",
+  "smart-home": "house",
+  speaker: "speaker.wave.2",
+  unknown: "globe",
+};
 
 type Step =
   | { at: "choose" }
@@ -135,11 +152,12 @@ export function PairScreen({ onPaired, header, again }: PairProps) {
               <Code
                 pairing={step.pairing}
                 onFailed={(reason) => setStep({ at: "failed", tv: step.tv, reason })}
-                onDone={async () => {
+                onDone={async (modulus) => {
                   success();
                   current.current = null;
                   paired.current = true;
-                  await remote.use(step.tv);
+                  // The key the code vouched for, saved now: later connections trust only it.
+                  await remote.use({ ...step.tv, modulus });
                   onPaired?.();
                 }}
                 onCancel={restart}
@@ -175,14 +193,20 @@ function Message({ title, body, children }: { title: string; body: string; child
 
 function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boolean }) {
   const colors = useThemeColors();
-  const [found, setFound] = useState<FoundTv[]>([]);
+  const [found, setFound] = useState<FoundDevice[]>([]);
   const [slow, setSlow] = useState(false);
   const [manual, setManual] = useState(false);
   const [address, setAddress] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const [showOthers, setShowOthers] = useState(false);
+  const [note, setNote] = useState("");
+
+  const screens = found.filter(isScreen);
+  const others = found.filter((device) => !isScreen(device));
+  const controllable = screens.filter((device) => device.capability === "full");
 
   const { auto } = useTv();
-  const choice = manual ? null : autoChoice(auto, found);
+  const choice = manual ? null : autoChoice(auto, controllable);
   useEffect(() => {
     if (!choice) return;
     const timer = setTimeout(() => onChoose(toTv(choice)), SETTLE);
@@ -190,7 +214,7 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
   }, [choice?.host, choice?.service]);
 
   useEffect(() => {
-    const stop = discover(setFound);
+    const stop = discoverDevices(setFound);
     const timer = setTimeout(() => setSlow(true), SEARCH_PATIENCE);
     return () => {
       stop();
@@ -203,6 +227,36 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
     setInvalid(!host);
     if (host) onChoose({ name: TV_NAME, host });
   };
+
+  const tap = (device: FoundDevice) => {
+    if (device.capability === "full") return onChoose(toTv(device));
+    if (device.capability === "web" && device.url) return void Linking.openURL(device.url);
+    setNote(
+      device.capability === "media"
+        ? `${device.name}: تستقبل الوسائط، ولا تقبل أزرار ريموت. التحكم الكامل لشاشات Google TV وAndroid TV.`
+        : `${device.name}: يظهر هنا للتعرف عليه فقط، ولا يتحكم به التطبيق.`,
+    );
+  };
+
+  const row = (device: FoundDevice) => (
+    <Pressable
+      key={device.host}
+      accessibilityRole="button"
+      onPress={() => tap(device)}
+      className="min-h-[64px] flex-row items-center gap-item border-b-hairline border-border px-inset py-item active:bg-secondary"
+    >
+      <SymbolView {...symbolProps(KIND_ICON[device.kind])} size={26} tintColor={colors.primary} />
+      <View className="flex-1 gap-[2px]">
+        <Text className="font-heading text-[17px]">{device.name}</Text>
+        <Text className="text-[13px] leading-5 text-muted-foreground">
+          {device.detail ?? device.host} · {CAPABILITY_LABEL[device.capability]}
+        </Text>
+      </View>
+      {device.capability === "full" || device.capability === "web" ? (
+        <SymbolView {...symbolProps("chevron.left")} size={18} tintColor={colors.mutedForeground} />
+      ) : null}
+    </Pressable>
+  );
 
   return (
     <>
@@ -224,19 +278,7 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
         </View>
 
         <View className="overflow-hidden rounded-card bg-card">
-          {found.map((tv) => (
-            <Pressable
-              key={tv.host}
-              accessibilityRole="button"
-              onPress={() => onChoose(toTv(tv))}
-              className="min-h-[64px] flex-row items-center gap-item border-b-hairline border-border px-inset py-item active:bg-secondary"
-            >
-              <SymbolView {...symbolProps("tv")} size={26} tintColor={colors.primary} />
-              <Text className="flex-1 font-heading text-[17px]">{tv.service ?? TV_NAME}</Text>
-              {tv.service ? null : <Text className="text-[15px] text-muted-foreground">{tv.host}</Text>}
-              <SymbolView {...symbolProps("chevron.left")} size={18} tintColor={colors.mutedForeground} />
-            </Pressable>
-          ))}
+          {screens.map(row)}
           <View className="min-h-[64px] flex-row items-center gap-item px-inset py-item">
             {canConnect ? (
               <>
@@ -244,10 +286,10 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
                 <Text className="flex-1 text-[15px] leading-6 text-muted-foreground">
                   {choice
                     ? "وجدنا شاشتك، وسيظهر الرمز عليها"
-                    : found.length
+                    : controllable.length
                       ? "نبحث عن شاشات أخرى"
                       : slow
-                        ? "لم تظهر شاشة بعد. ما زلنا نبحث، ويمكنك كتابة عنوانها."
+                        ? "لم تظهر شاشة تقبل التحكم بعد. ما زلنا نبحث، ويمكنك كتابة عنوانها."
                         : "نبحث في شبكة البيت"}
                 </Text>
               </>
@@ -259,6 +301,21 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
             )}
           </View>
         </View>
+
+        {note ? (
+          <Text accessibilityLiveRegion="polite" className="text-[15px] leading-6 text-muted-foreground">
+            {note}
+          </Text>
+        ) : null}
+
+        {others.length ? (
+          <View className="gap-item">
+            <Button variant="tinted" className="min-h-[52px]" onPress={() => setShowOthers(!showOthers)}>
+              {showOthers ? "إخفاء أجهزة الشبكة الأخرى" : `أجهزة أخرى على الشبكة (${others.length})`}
+            </Button>
+            {showOthers ? <View className="overflow-hidden rounded-card bg-card">{others.map(row)}</View> : null}
+          </View>
+        ) : null}
 
         <View className="gap-item">
           {manual ? (
@@ -306,7 +363,7 @@ function Choose({ onChoose, header }: { onChoose: (tv: Tv) => void; header?: boo
 
 type CodeProps = {
   pairing: Pairing;
-  onDone: () => void;
+  onDone: (modulus: string) => void;
   onFailed: (reason: Failure) => void;
   onCancel: () => void;
 };
@@ -324,8 +381,7 @@ function Code({ pairing, onDone, onFailed, onCancel }: CodeProps) {
     if (next.length < 6 || busy) return;
     setBusy(true);
     try {
-      await pairing.finish(next);
-      onDone();
+      onDone(await pairing.finish(next));
     } catch (error) {
       const reason = error instanceof TvError ? error.reason : "unreachable";
       setBusy(false);
