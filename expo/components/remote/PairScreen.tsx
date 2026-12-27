@@ -277,11 +277,26 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
       stop();
       setSearching(false);
     }, SEARCH_LIMIT);
+    // No retry button to hunt for: while no screen stands, the search starts itself again.
+    const again = setTimeout(() => setRound((value) => value + 1), SEARCH_LIMIT + 10000);
     return () => {
       stop();
       clearTimeout(timer);
+      clearTimeout(again);
     };
   }, [round]);
+
+  // One companion screen and nothing else to pick: go straight to its code, no tap needed.
+  const loneCompanion = useRef<string | null>(null);
+  useEffect(() => {
+    if (searching || manual || choice) return;
+    const companions = screens.filter((device) => device.capability === "companion");
+    if (companions.length !== 1 || controllable.length) return;
+    const only = companions[0];
+    if (loneCompanion.current === only.host) return;
+    loneCompanion.current = only.host;
+    onCompanion(only);
+  }, [searching, manual, choice, found]);
 
   const submit = () => {
     const host = parseAddress(address);
@@ -295,7 +310,7 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
     setNote(
       companions.length
         ? "وجدنا أكثر من شاشة عليها التطبيق. اختر شاشتك من القائمة ثم اكتب رمزها."
-        : "لم نجد شاشة عليها التطبيق بعد. افتح التطبيق على الشاشة واختر «شاشة» حتى يظهر الرمز، وتأكد أنها والهاتف على شبكة الواي فاي نفسها — لا يهم اختلاف النطاق 2.4 و5. إن عزل الراوتر الأجهزة عن بعضها فلن يصل أي تطبيق، وعطّل عزل العملاء (AP isolation) من إعداداته.",
+        : "لم نجد شاشة عليها التطبيق بعد. افتح التطبيق على الشاشة حتى يظهر الرمز وحده، وتأكد أنها والهاتف على شبكة الواي فاي نفسها — لا يهم اختلاف النطاق 2.4 و5. إن عزل الراوتر الأجهزة عن بعضها فلن يصل أي تطبيق، وعطّل عزل العملاء (AP isolation) من إعداداته.",
     );
   };
   const scanned = (raw: string) => {
@@ -314,9 +329,9 @@ function Choose({ onChoose, onCompanion, header }: { onChoose: (tv: Tv) => void;
     if (device.capability === "web" && device.url) return void Linking.openURL(device.url);
     setNote(
       device.capability === "media"
-        ? `${device.name}: شاشة تستقبل الوسائط والمشاركة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه واختر «شاشة»، فيظهر رمز تكتبه هنا مرة واحدة.`
+        ? `${device.name}: شاشة تستقبل الوسائط والمشاركة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه، فيظهر رمز تكتبه هنا مرة واحدة.`
         : isScreen(device)
-          ? `${device.name}: شاشة وجدناها على الشبكة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه واختر «شاشة»، فيظهر رمز تكتبه هنا مرة واحدة.`
+          ? `${device.name}: شاشة وجدناها على الشبكة، لكنها لا تقبل أزرار ريموت. للتحكم بها ثبّت هذا التطبيق عليها وافتحه، فيظهر رمز تكتبه هنا مرة واحدة.`
           : `${device.name}: يظهر هنا للتعرف عليه فقط، ولا يتحكم به التطبيق.`,
     );
     setSend(true);
