@@ -2,7 +2,7 @@
   "expo": {
     "name": "ريموت ميديا ستار",
     "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
-    "version": "1.1.4",
+    "version": "1.1.5",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -103,7 +103,7 @@
         "foregroundImage": "./assets/icon-android.png",
         "backgroundColor": "#181819"
       },
-      "versionCode": 6
+      "versionCode": 7
     }
   }
 }
