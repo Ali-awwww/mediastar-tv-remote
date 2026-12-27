@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { describeDevice, deviceFromMdns, deviceFromPort, deviceFromSsdp, isScreen, mergeDevices } from "./devices";
+import { COMPANION_TYPES, describeDevice, deviceFromMdns, deviceFromPort, deviceFromSsdp, isScreen, mergeDevices } from "./devices";
 
 test("announced services become honestly-labelled devices", () => {
   expect(deviceFromMdns("androidtvremote2", { name: "MS-TV", host: "192.168.1.5" })).toMatchObject({
@@ -97,4 +97,15 @@ test("open neighbour ports classify honestly", () => {
   ]);
   expect(merged).toHaveLength(1);
   expect(merged[0]).toMatchObject({ name: "TV-XI0", kind: "tv", capability: "media", ports: [7000, 7382] });
+});
+
+test("our own screen answers unicast on the companion port, band difference aside", () => {
+  expect(deviceFromPort("192.168.1.100", 17466)).toMatchObject({
+    name: "شاشة ميديا ستار",
+    kind: "tv",
+    capability: "companion",
+    port: 17466,
+  });
+  // DNS-SD types cap at 15 characters; the published type must fit or it never announces.
+  expect(COMPANION_TYPES[0].length).toBeLessThanOrEqual(15);
 });

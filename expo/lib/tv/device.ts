@@ -298,6 +298,33 @@ function fetchDescription(location: string): Promise<string> {
 }
 
 /**
+ * Is this app running as a screen at this address? Asked unicast, address by address, so it
+ * crosses the 2.4/5 GHz band split and AP settings that swallow mDNS multicast — the screen
+ * on 2.4 GHz and the phone on 5 GHz still find each other. A ping before pairing is answered
+ * "unpaired" by our screen side and by nothing else, so an open port alone never fakes one.
+ */
+const probeCompanion = (host: string) =>
+  new Promise<boolean>((resolve) => {
+    if (!Tcp) return resolve(false);
+    let done = false;
+    const finish = (found: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(found);
+    };
+    const timer = setTimeout(() => finish(false), PORT_LIMIT + 500);
+    const read = createLineReader((message) => finish(message.t === "error" && message.reason === "unpaired"));
+    const socket = Tcp.createConnection({ host, port: COMPANION_PORT, connectTimeout: PORT_LIMIT }, () => {
+      socket.write(encodeMessage({ t: "ping" }));
+    });
+    socket.on("data", (bytes) => read(typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes as Uint8Array)));
+    socket.on("error", () => finish(false));
+    socket.on("close", () => finish(false));
+  });
+
+/**
  * Reports everything recognisable on the home network until the returned function is called:
  * every mDNS service type the network advertises (enumerated, not a fixed list), SSDP/UPnP
  * answers with their descriptions, and a neighbour sweep over the ports screens listen on.
@@ -419,7 +446,7 @@ export function discoverDevices(onChange: (devices: FoundDevice[]) => void): () 
           sweep(hosts, answers, () => stopped),
           (async () => {
             const tasks = hosts.flatMap((host) =>
-              SWEEP_PORTS.filter((port) => port !== REMOTE_PORT && port !== 8009).map((port) => ({ host, port })),
+              SWEEP_PORTS.filter((port) => port !== REMOTE_PORT && port !== 8009 && port !== COMPANION_PORT).map((port) => ({ host, port })),
             );
             const work = async () => {
               for (let task = tasks.shift(); task && !stopped; task = tasks.shift()) {
@@ -441,6 +468,26 @@ export function discoverDevices(onChange: (devices: FoundDevice[]) => void): () 
     if (!stopped) timers.push(setTimeout(search, SWEEP_PAUSE));
   };
   timers.push(setTimeout(search, ANNOUNCE_LIMIT));
+
+  // Our own screen first, unicast, at once: mDNS multicast often does not cross between
+  // the 2.4 GHz and 5 GHz bands of one router, so a screen showing its code can stay
+  // invisible to announcements while answering every direct address. Each neighbour is
+  // asked on the companion port and shown the moment it proves itself.
+  const searchCompanion = async () => {
+    if (!stopped && Network && canConnect) {
+      const own = await Network.getIpAddressAsync().catch(() => "");
+      const hosts = neighbours(own);
+      const waiting = [...hosts];
+      const work = async () => {
+        for (let host = waiting.shift(); host && !stopped; host = waiting.shift()) {
+          if (await probeCompanion(host)) add(`companion:${host}`, deviceFromPort(host, COMPANION_PORT));
+        }
+      };
+      await Promise.all(Array.from({ length: PORT_AT_ONCE }, work));
+    }
+    if (!stopped) timers.push(setTimeout(searchCompanion, SWEEP_PAUSE));
+  };
+  void searchCompanion();
 
   return () => {
     stopped = true;

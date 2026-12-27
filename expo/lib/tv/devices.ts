@@ -102,9 +102,11 @@ export const MDNS_TYPES = [
   "homekit",
 ] as const;
 
-/** The companion service this app publishes when it runs on the screen. The short form is the
- * 15-character DNS-SD limit; the long form is tried first and scanned for either way. */
-export const COMPANION_TYPES = ["mediastar-remote", "mediastarremote"] as const;
+/** The companion service this app publishes when it runs on the screen. DNS-SD service types
+ * are capped at 15 characters: "mediastar-remote" is 16, so publishing it can silently never
+ * announce — the screen stays invisible. The 15-character form is published; both are scanned
+ * so screens still on older builds are found too. */
+export const COMPANION_TYPES = ["mediastarremote", "mediastar-remote"] as const;
 
 const MDNS_KIND: Record<string, { kind: DeviceKind; capability: Capability }> = {
   androidtvremote2: { kind: "tv", capability: "full" },
@@ -198,10 +200,20 @@ export function deviceFromMdns(
 }
 
 /** What an open neighbour port honestly proves. 6466 is the remote itself; the rest receive media. */
-export const SWEEP_PORTS = [6466, 8008, 8009, 7000, 7382, 7383, 7384, 7385] as const;
+export const SWEEP_PORTS = [17466, 6466, 8008, 8009, 7000, 7382, 7383, 7384, 7385] as const;
 
 export function deviceFromPort(host: string, port: number): FoundDevice | null {
   if (!host) return null;
+  if (port === 17466)
+    return {
+      host,
+      name: "شاشة ميديا ستار",
+      kind: "tv",
+      capability: "companion",
+      detail: "شاشة · تطبيق الريموت يعمل عليها",
+      port,
+      ports: [port],
+    };
   if (port === 6466)
     return { host, name: "شاشة", kind: "tv", capability: "full", detail: "شاشة · تجيب على منفذ الريموت", ports: [port] };
   if (port === 8008 || port === 8009)
