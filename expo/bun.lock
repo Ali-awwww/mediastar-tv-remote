@@ -50,6 +50,7 @@
         "react-native-zeroconf": "^0.17.7",
         "tailwind-merge": "^2.6.1",
         "tailwindcss": "^3.4.17",
+        "toqr": "0.1.1",
       },
       "devDependencies": {
         "@babel/core": "^7.25.2",

@@ -2,7 +2,7 @@
   "expo": {
     "name": "ريموت ميديا ستار",
     "slug": "pc8fc6d1ee3b6409d90629a30771c96a2",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -21,16 +21,40 @@
         "NSLocalNetworkUsageDescription": "للعثور على شاشتك في شبكة البيت والتحكم بها.",
         "NSBonjourServices": [
           "_androidtvremote2._tcp",
+          "_androidtvremote._tcp",
+          "_mediastar-remote._tcp",
+          "_mediastarremote._tcp",
           "_googlecast._tcp",
           "_airplay._tcp",
           "_raop._tcp",
+          "_dial._tcp",
+          "_amzn-wplay._tcp",
+          "_samsungmsf._tcp",
+          "_samsungtv._tcp",
+          "_smarttv._tcp",
+          "_webos._tcp",
+          "_lgwebos._tcp",
+          "_webos-second-screen._tcp",
+          "_lg-smart-device._tcp",
+          "_bravia._tcp",
+          "_philips._tcp",
+          "_hisense._tcp",
+          "_roku._tcp",
+          "_vizio._tcp",
+          "_maxhub._tcp",
           "_ipp._tcp",
           "_printer._tcp",
           "_smb._tcp",
           "_hap._tcp",
           "_matter._tcp",
           "_spotify-connect._tcp",
-          "_http._tcp"
+          "_http._tcp",
+          "_https._tcp",
+          "_workstation._tcp",
+          "_ssh._tcp",
+          "_device-info._tcp",
+          "_companion-link._tcp",
+          "_homekit._tcp"
         ]
       }
     },
@@ -70,7 +94,7 @@
         "foregroundImage": "./assets/icon-android.png",
         "backgroundColor": "#181819"
       },
-      "versionCode": 2
+      "versionCode": 3
     }
   }
 }
