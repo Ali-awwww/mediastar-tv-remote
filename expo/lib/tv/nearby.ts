@@ -3,6 +3,8 @@ export type FoundTv = {
   host: string;
   /** The name it announces itself with; missing when it was found by its address alone. */
   service?: string;
+  /** Companion port when the announcement was this app on the screen. */
+  port?: number;
 };
 
 const AT_ONCE = 48;

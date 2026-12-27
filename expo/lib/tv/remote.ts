@@ -3,7 +3,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { AppState } from "react-native";
 
 import { createController, type Tv } from "./controller";
-import { connect, discover, identity, phoneName } from "./device";
+import { connect, discover, identity, openCompanion, phoneName } from "./device";
 import type { FoundTv } from "./nearby";
 
 const STORAGE_KEY = "tv";
@@ -13,6 +13,7 @@ const LOCATE_LIMIT = 14_000;
 /** The one connection of the app. */
 export const remote = createController({
   connect,
+  companion: openCompanion,
   identity,
   phoneName,
   async load() {

@@ -9,6 +9,12 @@ export type Tv = {
   service?: string;
   /** The certificate the TV was paired with. */
   modulus?: string;
+  /** `companion`: this same app on the screen, reached by its own protocol, not Android TV's. */
+  kind?: "companion";
+  /** Companion port, as announced. */
+  port?: number;
+  /** Companion secret from pairing; presented instead of the code afterwards. */
+  token?: string;
 };
 
 export type Link =
@@ -43,6 +49,8 @@ export type Deps = {
   /** Looks for TVs on the home network, ending early at the one that announces this name. */
   locate(service?: string): Promise<FoundTv[]>;
   phoneName: string;
+  /** Opens the companion line to a screen running this app; resolves once it accepts keys. */
+  companion?(tv: Tv): Promise<Remote>;
   /** Milliseconds between attempts; the last one repeats. */
   retryDelays?: number[];
 };
@@ -94,19 +102,25 @@ export function createController(deps: Deps) {
       const place = places.shift();
       set({ link: failures ? "offline" : "connecting" });
       try {
-        const identity = await deps.identity();
-        if (id !== run) return;
-        const target = { host: place?.host ?? tv.host, identity, modulus: tv.modulus };
-        const session = await openRemote(deps.connect, target, (report) => {
-          if (id === run) set(report);
-        });
+        const session =
+          tv.kind === "companion"
+            ? await (deps.companion
+                ? deps.companion({ ...tv, host: place?.host ?? tv.host })
+                : Promise.reject(new TvError("unavailable")))
+            : await openRemote(
+                deps.connect,
+                { host: place?.host ?? tv.host, identity: await deps.identity(), modulus: tv.modulus },
+                (report) => {
+                  if (id === run) set(report);
+                },
+              );
         if (id !== run) return session.close();
         remote = session;
         failures = 0;
         refusals = 0;
         taken = false;
         places = [];
-        if (place) await update({ host: place.host, service: place.service ?? tv.service });
+        if (place) await update({ host: place.host, service: place.service ?? tv.service, port: place.port ?? tv.port });
         set({ link: "connected" });
         await session.closed;
         remote = null;

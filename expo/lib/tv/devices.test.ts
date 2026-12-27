@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { describeDevice, deviceFromMdns, deviceFromSsdp, mergeDevices } from "./devices";
+import { describeDevice, deviceFromMdns, deviceFromPort, deviceFromSsdp, isScreen, mergeDevices } from "./devices";
 
 test("announced services become honestly-labelled devices", () => {
   expect(deviceFromMdns("androidtvremote2", { name: "MS-TV", host: "192.168.1.5" })).toMatchObject({
@@ -21,7 +21,11 @@ test("announced services become honestly-labelled devices", () => {
     capability: "web",
     url: "http://192.168.1.1:8080/",
   });
-  expect(deviceFromMdns("unknown-type", { name: "?", host: "192.168.1.9" })).toBeNull();
+  // Every enumerated type is shown; an unknown one is honestly just a device.
+  expect(deviceFromMdns("unknown-type", { name: "?", host: "192.168.1.9" })).toMatchObject({
+    kind: "unknown",
+    capability: "view",
+  });
 });
 
 test("SSDP answers are classified, and the description names them", () => {
@@ -62,4 +66,35 @@ test("one card per address, screens first, strongest capability wins", () => {
   ]);
   expect(merged.map((device) => device.host)).toEqual(["192.168.1.5", "192.168.1.1", "192.168.1.7"]);
   expect(merged[0]).toMatchObject({ capability: "full", service: "MS-TV", detail: "شاشة · MediaStar · MS-9000" });
+});
+
+test("a screen is a screen whatever service it announced (the TV-XI0 case)", () => {
+  // MAXHUB panel seen only through a generic service: never "other devices".
+  const panel = deviceFromMdns("http", { name: "TV-XI0", host: "192.168.1.20", port: 80 });
+  expect(panel).toMatchObject({ kind: "tv", capability: "web" });
+  expect(isScreen(panel!)).toBe(true);
+  const maxhub = deviceFromMdns("airplay", { name: "MAXHUB", host: "192.168.1.20", txt: { md: "MAXHUB V6" } });
+  expect(maxhub).toMatchObject({ kind: "tv", capability: "media" });
+  const privateService = deviceFromMdns("maxhub-share", { name: "TV-XI0", host: "192.168.1.20" });
+  expect(privateService).toMatchObject({ kind: "tv" });
+  expect(isScreen(privateService!)).toBe(true);
+  const dial = deviceFromMdns("dial", { name: "Living Room TV", host: "192.168.1.21" });
+  expect(dial).toMatchObject({ kind: "tv", capability: "media" });
+  const companion = deviceFromMdns("mediastarremote", { name: "شاشة ميديا ستار", host: "192.168.1.22", port: 17466 });
+  expect(companion).toMatchObject({ kind: "tv", capability: "companion", port: 17466, service: "شاشة ميديا ستار" });
+});
+
+test("open neighbour ports classify honestly", () => {
+  expect(deviceFromPort("192.168.1.20", 6466)).toMatchObject({ kind: "tv", capability: "full" });
+  expect(deviceFromPort("192.168.1.20", 8008)).toMatchObject({ kind: "cast", capability: "media" });
+  expect(deviceFromPort("192.168.1.20", 7000)).toMatchObject({ kind: "cast", capability: "media" });
+  expect(deviceFromPort("192.168.1.20", 7383)).toMatchObject({ kind: "tv", capability: "media" });
+  expect(deviceFromPort("192.168.1.20", 22)).toBeNull();
+  const merged = mergeDevices([
+    deviceFromPort("192.168.1.20", 7382)!,
+    deviceFromPort("192.168.1.20", 7000)!,
+    { host: "192.168.1.20", name: "TV-XI0", kind: "tv", capability: "web", url: "http://192.168.1.20/" },
+  ]);
+  expect(merged).toHaveLength(1);
+  expect(merged[0]).toMatchObject({ name: "TV-XI0", kind: "tv", capability: "media", ports: [7000, 7382] });
 });
